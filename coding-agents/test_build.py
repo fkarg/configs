@@ -26,5 +26,13 @@ class ClaudeAgentRenderingTests(unittest.TestCase):
         self.assertNotIn("Agent", self.render("reviewer").split("\n", 4)[3])
 
 
+class CodexAgentRenderingTests(unittest.TestCase):
+    def test_rd_role_has_a_description(self) -> None:
+        # An unclosed metadata block caused Codex to reject the generated role.
+        rd = agent_build.load_agent(MODULE_PATH.parent / "source" / "rd.md")
+        role = agent_build.codex_agent(rd)
+        self.assertRegex(role, r'(?m)^description = "Use when the user wants empirical R&D')
+
+
 if __name__ == "__main__":
     unittest.main()
