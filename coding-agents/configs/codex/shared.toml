@@ -74,6 +74,8 @@ allow_local_binding = true
 "golang.org" = "allow"
 "index.crates.io" = "allow"
 "mods.factorio.com" = "allow"
+# Pinned Node.js runtime downloads for pnpm-managed projects.
+"nodejs.org" = "allow"
 "objects.githubusercontent.com" = "allow"
 # Public tokenizer vocabularies fetched by tiktoken.
 "openaipublic.blob.core.windows.net" = "allow"
