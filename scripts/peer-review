@@ -8,7 +8,7 @@
 # reviewing GPT while reporting it as a cross-model check.
 #
 # Usage:
-#   peer-review [--mode MODE] [--cd DIR] [--from FAMILY] [--model M] BRIEF
+#   peer-review [--mode MODE] [--cd DIR] [--from FAMILY] [--model M] [--profile P] BRIEF
 #   git diff ... | peer-review --stdin --mode diff-review --cd "$PWD" "Intent: ..."
 #
 # Review MODE is premise | diagnosis | design | diff-review (default: premise).
@@ -24,6 +24,7 @@ from_family=""
 peer_model=""
 peer_override=""
 model_override=false
+profile_arg=""
 single=false
 multi_base=""
 help_requested=false
@@ -61,6 +62,7 @@ while [ $# -gt 0 ]; do
         --peer) peer_override="${2:?--peer needs a CLI}"; shift 2 ;;
         --single) single=true; shift ;;
         --model) peer_model="${2:?--model needs a value}"; model_override=true; shift 2 ;;
+        --profile) profile_arg="${2:?--profile needs a name}"; shift 2 ;;
         --stdin)
             [ -n "$input_sources" ] || input_sources=$(mktemp)
             printf '%s\0' --stdin >>"$input_sources"
@@ -97,7 +99,7 @@ esac
     [ "$help_requested" = true ] || fail "--all requires --recent"
 if [ -n "$history_action" ] && [ "$help_requested" = false ]; then
     [ $# -eq 0 ] && [ -z "$input_sources" ] && [ "$list_models" = false ] &&
-        [ "$include_self" = false ] && [ -z "$peer_model$from_family$peer_override$lens" ] &&
+        [ "$include_self" = false ] && [ -z "$peer_model$from_family$peer_override$lens$profile_arg" ] &&
         [ "$mode" = premise ] || fail "history does not accept review input or model options"
     python3 - "$cache_dir" "$history_action" "$history_value" "$history_all" "$workdir" <<'PY'
 import json, re, subprocess, sys
@@ -210,10 +212,47 @@ multi=false
 peer_cli="${peer_override:-$default_peer}"
 case "$peer_cli" in
     claude) peer_model="${peer_model:-claude-sonnet-5-5}" ;;
-    codex) peer_model="${peer_model:-gpt-6-luna}" ;;
+    codex) ;;
     opencode) ;;
     *) fail "unknown peer CLI: $peer_cli (want opencode|claude|codex)" ;;
 esac
+
+# Codex profiles layer $CODEX_HOME/NAME.config.toml over the base config.
+# Default to the local CLIProxyAPI profile when its file exists and the proxy
+# accepts a TCP connection. Without the key it answers 401, so an open port
+# is enough; no request is sent. "none" keeps the plain Codex path.
+codex_profile=""
+if [ "$peer_cli" = codex ]; then
+    codex_home="${CODEX_HOME:-$HOME/.codex}"
+    codex_profile="${profile_arg:-${PEER_REVIEW_CODEX_PROFILE:-}}"
+    if [ -z "$codex_profile" ] && [ -f "$codex_home/cliproxy.config.toml" ] &&
+        python3 -c '
+import socket, sys
+host, port = sys.argv[1].rsplit(":", 1)
+try:
+    socket.create_connection((host, int(port)), timeout=0.5).close()
+except (OSError, ValueError):
+    sys.exit(1)
+' "${PEER_REVIEW_CODEX_PROXY:-127.0.0.1:8317}"; then
+        codex_profile=cliproxy
+    fi
+    [ "$codex_profile" != none ] || codex_profile=""
+    if [ -n "$codex_profile" ] && [ "$model_override" = false ]; then
+        # Report the profile's own model; codex picks it when -m is absent.
+        # Profiles can hold credentials: read only the top-level model key.
+        peer_model=$(python3 -c '
+import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as handle:
+        model = tomllib.load(handle).get("model", "")
+except (OSError, ValueError):
+    model = ""
+print(model if isinstance(model, str) else "")
+' "$codex_home/$codex_profile.config.toml")
+    else
+        peer_model="${peer_model:-gpt-6-luna}"
+    fi
+fi
 
 if [ "$help_requested" = true ]; then
     cat <<'HELP'
@@ -255,6 +294,12 @@ Peer selection:
   --model MODEL   Override the selected peer's model (review modes only).
                   OpenCode defaults to the top available free model by its
                   Artificial Analysis Intelligence Index.
+  --profile NAME  Codex peer only: run codex with -p NAME, layering
+                  $CODEX_HOME/NAME.config.toml. Without --model, the profile's
+                  model answers. Defaults to PEER_REVIEW_CODEX_PROFILE, then to
+                  cliproxy when $CODEX_HOME/cliproxy.config.toml exists and
+                  the proxy port (PEER_REVIEW_CODEX_PROXY, default
+                  127.0.0.1:8317) accepts a connection. "none" disables it.
 
 Model discovery:
   --models        List the target model catalog; OpenCode shows available free
@@ -319,6 +364,7 @@ HELP
     display_model="$peer_model"
     [ "$peer_cli" != opencode ] || display_model="${peer_model:-top available free model by AA index}"
     printf '  Target peer: %s (model: %s)\n' "$peer_cli" "$display_model"
+    [ -z "$codex_profile" ] || printf '  Codex profile: %s\n' "$codex_profile"
     exit 0
 fi
 
@@ -497,6 +543,7 @@ if [ "$multi" = true ]; then
         set -- --peer "$1" --mode "$mode" --from "$from_family"
         [ -z "$lens" ] || set -- "$@" --lens "$lens"
         [ -z "$workdir" ] || set -- "$@" --cd "$workdir"
+        [ -z "$profile_arg" ] || set -- "$@" --profile "$profile_arg"
         [ -z "$input_sources" ] || set -- "$@" --file "$material_file"
         "$self" "$@" -- "$brief" </dev/null
     }
@@ -616,7 +663,11 @@ command -v agent-awake >/dev/null 2>&1 && agent-awake attach "$$" "peer-review (
 if [ "$peer_cli" = "codex" ]; then
     # codex --output-schema takes a FILE.
     set -- exec --ephemeral --sandbox read-only \
-        --output-schema "$schema_file" -o "$result_file" -m "$peer_model"
+        --output-schema "$schema_file" -o "$result_file"
+    [ -z "$codex_profile" ] || set -- "$@" -p "$codex_profile"
+    # With a profile and no --model, -m would override the profile's model.
+    [ -n "$codex_profile" ] && [ "$model_override" = false ] ||
+        set -- "$@" -m "$peer_model"
     [ -n "$workdir" ] && set -- "$@" --cd "$workdir"
     codex "$@" "$prompt" <"$material_file" >/dev/null 2>"$err_file" ||
         peer_failed "codex exec failed"

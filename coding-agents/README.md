@@ -155,6 +155,16 @@ region-blocked, the launcher tries the next scored free model.
 `PEER_REVIEW_OPENCODE_EXCLUDE` (comma-separated model IDs) removes models from
 default selection.
 
+The Codex peer runs through the local CLIProxyAPI when it is available: if
+`$CODEX_HOME/cliproxy.config.toml` (default `~/.codex`) exists and
+`127.0.0.1:8317` accepts a TCP connection, `peer-review` passes
+`codex exec -p cliproxy` and omits `-m`, so the profile's `model` answers and is
+reported as `peer_model`. The check only opens the port; it sends no request
+and no key. Otherwise Codex runs as before with `gpt-6-luna`. `--model` still
+wins over the profile's model. `--profile NAME` (or `PEER_REVIEW_CODEX_PROFILE`)
+selects another profile; `none` disables the profile. `PEER_REVIEW_CODEX_PROXY`
+changes the checked address.
+
 Artificial Analysis data is fetched in bulk only when the available free-model
 set changes and is cached under `catalog/free-models.json` inside the local
 peer-review cache. The cached index version and retrieval time appear in

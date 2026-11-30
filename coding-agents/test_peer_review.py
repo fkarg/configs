@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -943,6 +944,65 @@ fi
         proc, _, _ = self.run_launcher(["brief"], {})
         result = json.loads(proc.stdout)["result"]
         self.assertEqual(result["attempted_falsifications"], ["tried x"])
+
+    def run_with_proxy_profile(
+        self, args: list[str], *, proxy_listening: bool,
+        env: dict[str, str] | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Run with a cliproxy profile and a local port that is open or closed."""
+        with tempfile.TemporaryDirectory() as codex_home, \
+                socket.socket() as listener:
+            Path(codex_home, "cliproxy.config.toml").write_text(
+                'model_provider = "p"\nmodel = "gpt-proxy-test"\n'
+                '[model_providers.p]\nhttp_headers = { X = "secret" }\n')
+            listener.bind(("127.0.0.1", 0))
+            if proxy_listening:
+                listener.listen()
+            # A bound but non-listening socket refuses connections.
+            port = listener.getsockname()[1]
+            proc, lines, _ = self.run_launcher(args, {
+                "CODEX_HOME": codex_home,
+                "PEER_REVIEW_CODEX_PROXY": f"127.0.0.1:{port}",
+                **(env or {}),
+            })
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc, lines
+
+    def test_codex_uses_cliproxy_profile_and_its_model_when_proxy_is_up(self) -> None:
+        proc, lines = self.run_with_proxy_profile(["brief"], proxy_listening=True)
+        self.assertEqual(lines[lines.index("-p") + 1], "cliproxy")
+        self.assertNotIn("-m", lines)
+        self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-proxy-test")
+
+    def test_codex_falls_back_without_profile_when_proxy_is_down(self) -> None:
+        proc, lines = self.run_with_proxy_profile(["brief"], proxy_listening=False)
+        self.assertNotIn("-p", lines)
+        self.assertEqual(lines[lines.index("-m") + 1], "gpt-6-luna")
+        self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-6-luna")
+
+    def test_explicit_model_wins_over_profile_model(self) -> None:
+        proc, lines = self.run_with_proxy_profile(
+            ["--model", "gpt-explicit", "brief"], proxy_listening=True)
+        self.assertEqual(lines[lines.index("-p") + 1], "cliproxy")
+        self.assertEqual(lines[lines.index("-m") + 1], "gpt-explicit")
+        self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-explicit")
+
+    def test_profile_none_opts_out_by_flag_or_environment(self) -> None:
+        for args, env in ((["--profile", "none", "brief"], {}),
+                          (["brief"], {"PEER_REVIEW_CODEX_PROFILE": "none"})):
+            with self.subTest(args=args, env=env):
+                proc, lines = self.run_with_proxy_profile(
+                    args, proxy_listening=True, env=env)
+                self.assertNotIn("-p", lines)
+                self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-6-luna")
+
+    def test_explicit_profile_is_passed_without_proxy_check(self) -> None:
+        proc, lines = self.run_with_proxy_profile(
+            ["--profile", "other", "brief"], proxy_listening=False)
+        self.assertEqual(lines[lines.index("-p") + 1], "other")
+        self.assertNotIn("-m", lines)
+        # No other.config.toml: the model is the CLI's, not a guessed default.
+        self.assertEqual(json.loads(proc.stdout)["peer_model"], "cli default")
 
     def test_claude_peer_gets_the_schema_inline_not_as_a_path(self) -> None:
         """Regression: a path made claude exit 1 on every peer call."""
