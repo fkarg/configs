@@ -30,6 +30,9 @@
 #               is also longest in every non-branching case.
 #   --backup    the version being overwritten is kept rather than lost, which is
 #               the safety net under --update's newest-wins.
+#   retention   a full sync removes conflict backup date buckets older than
+#               seven days from the client and the hub. Live transcripts are
+#               outside those backup trees.
 #   no --delete a GC or a stale local copy must never remove history from the
 #               other hosts. This is the failure mode that motivated the whole
 #               setup (Claude Code's cleanupPeriodDays defaulted to 30 days and
@@ -142,6 +145,36 @@ to_local() {
 
 hub_reachable() {
 	$SSH_CMD -o ConnectTimeout=5 "$HUB" true 2>/dev/null
+}
+
+prune_conflict_dir() {
+	local backup_root="$1" cutoff="$2" day name status=0 LC_ALL=C
+	[ -d "$backup_root" ] && [ ! -L "$backup_root" ] || return 0
+	for day in "$backup_root"/*; do
+		[ -d "$day" ] && [ ! -L "$day" ] || continue
+		name="${day##*/}"
+		[[ $name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $name < $cutoff ]] || continue
+		rm -rf -- "$day" || status=1
+	done
+	return "$status"
+}
+
+prune_conflict_backups() {
+	[ -z "${AGENT_SYNC_DRY:-}" ] || return 0
+	local cutoff
+	cutoff="$(date -v-7d +%F 2>/dev/null || date -d '7 days ago' +%F)" || {
+		log "could not calculate conflict backup retention cutoff"
+		return 0
+	}
+	prune_conflict_dir "${LOCAL_BACKUP%/*}" "$cutoff" ||
+		log "could not prune local conflict backups"
+	# Send the same function to the passive hub. Bash quotes the arguments
+	# inside the script on stdin, so the remote login shell only sees bash -s.
+	{
+		declare -f prune_conflict_dir
+		printf 'prune_conflict_dir %q %q\n' "${REMOTE_BACKUP%/*}" "$cutoff"
+	} | $SSH_CMD "$HUB" 'bash -s' ||
+		log "could not prune conflict backups on $HUB"
 }
 
 # Serialise full runs. The periodic timer and a manual invocation overlapping
@@ -343,6 +376,7 @@ both)
 		exit 0
 	}
 	take_lock
+	prune_conflict_backups
 	push_claude
 	push_codex
 	pull_claude

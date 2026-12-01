@@ -61,6 +61,12 @@ ansible-playbook ansible/site.yml -l terminal
 
 See `ansible/inventory/host_vars/terminal.yml` for the knobs it exposes.
 
+#### Agent session sync
+
+The scheduled `agent-sync both` run removes dated conflict backup directories
+older than seven calendar days on the client and hub. It uses the date in the
+directory name. Dry runs skip pruning.
+
 #### Role layers
 
 | Role | Scope | Used by |
