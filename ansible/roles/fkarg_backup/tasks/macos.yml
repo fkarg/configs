@@ -1,0 +1,63 @@
+---
+- name: Install the macOS backup tools
+  community.general.homebrew:
+    name: [borgbackup, coreutils, flock, rsync]
+    path: "{{ fkarg_backup_brew_bin }}"
+    state: present
+    update_homebrew: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+
+- name: Ensure the LaunchAgents directory exists
+  ansible.builtin.file:
+    path: "{{ ansible_facts.user_dir }}/Library/LaunchAgents"
+    state: directory
+    mode: '0755'
+
+- name: Create private backup log files
+  ansible.builtin.file:
+    path: "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup/{{ backup_log }}"
+    state: touch
+    access_time: preserve
+    modification_time: preserve
+    mode: '0600'
+  loop: [pull.log, pull-error.log]
+  loop_control:
+    loop_var: backup_log
+
+- name: Install the backup LaunchAgent
+  ansible.builtin.template:
+    src: de.fkarg.backup.plist.j2
+    dest: "{{ ansible_facts.user_dir }}/Library/LaunchAgents/de.fkarg.backup.plist"
+    mode: '0644'
+    validate: /usr/bin/plutil -lint %s
+  register: fkarg_backup_launchagent
+
+- name: Load the backup LaunchAgent
+  when: not ansible_check_mode
+  vars:
+    backup_login_domain: "gui/{{ ansible_facts.user_uid }}"
+  block:
+    - name: Check whether the LaunchAgent is loaded
+      ansible.builtin.command: "launchctl print {{ backup_login_domain }}/de.fkarg.backup"
+      register: fkarg_backup_loaded
+      changed_when: false
+      failed_when: fkarg_backup_loaded.rc not in [0, 113]
+      no_log: true
+
+    - name: Unload changed configuration
+      ansible.builtin.command: "launchctl bootout {{ backup_login_domain }}/de.fkarg.backup"
+      changed_when: true
+      when:
+        - fkarg_backup_launchagent is changed
+        - fkarg_backup_loaded.rc == 0
+
+    - name: Load the current configuration
+      ansible.builtin.command:
+        argv:
+          - launchctl
+          - bootstrap
+          - "{{ backup_login_domain }}"
+          - "{{ ansible_facts.user_dir }}/Library/LaunchAgents/de.fkarg.backup.plist"
+      changed_when: true
+      when: fkarg_backup_launchagent is changed or fkarg_backup_loaded.rc != 0

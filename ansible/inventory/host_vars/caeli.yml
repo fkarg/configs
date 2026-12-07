@@ -10,6 +10,9 @@ host_roles:
   - graphical_dotfiles
   - coding_agents
   - agent_sessions_sync
+  - fkarg_backup
+
+fkarg_backup_brew_bin: /opt/homebrew/bin
 
 # identity
 username: felix

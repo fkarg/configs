@@ -5,7 +5,7 @@ export LC_ALL=C
 
 state_dir="$HOME/.local/state/fkarg-backup"
 repo="$state_dir/borg"
-borg="$state_dir/borg-tool/bin/borg"
+borg="${1:-$state_dir/borg-tool/bin/borg}"
 remote=pars@fkarg.de
 ssh_args=(ssh -F /dev/null -p 44422 -o BatchMode=yes -o StrictHostKeyChecking=yes
           -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=2
@@ -21,7 +21,10 @@ rsync --timeout=120 --rsh="$ssh_command" "$remote:LATEST" "$work/"
 IFS= read -r generation < "$work/LATEST"
 [[ "$generation" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
 captured_at="${generation:0:4}-${generation:4:2}-${generation:6:2}T${generation:9:2}:${generation:11:2}:${generation:13:2}Z"
-captured_epoch=$(date --date="$captured_at" +%s)
+case "$OSTYPE" in
+    darwin*) captured_epoch=$(gdate --date="$captured_at" +%s) ;;
+    *) captured_epoch=$(date --date="$captured_at" +%s) ;;
+esac
 age_seconds=$(( $(date +%s) - captured_epoch ))
 
 if [[ -f "$state_dir/last-success" ]] && [[ "$(<"$state_dir/last-success")" == "$generation" ]]; then
