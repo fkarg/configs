@@ -74,6 +74,8 @@ allow_local_binding = true
 "github.com" = "allow"
 "golang.org" = "allow"
 "index.crates.io" = "allow"
+# Official Helm chart index and archives for the K3s scaling components.
+"kedacore.github.io" = "allow"
 "mods.factorio.com" = "allow"
 # Pinned Node.js runtime downloads for pnpm-managed projects.
 "nodejs.org" = "allow"
