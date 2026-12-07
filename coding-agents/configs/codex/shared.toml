@@ -101,6 +101,8 @@ allow_local_binding = true
 "unpkg.com" = "allow"
 # Public shareholder filings used by the PTV research archive.
 "www.porsche-se.com" = "allow"
+# Discovery of public primary sources for recurring research tasks.
+"www.google.com" = "allow"
 # Public university teaching material and primary biomedical sources used by
 # the private longevish wiki; allow only the specific recurring hosts.
 "chem.libretexts.org" = "allow"
