@@ -12,6 +12,7 @@
     ../shared/programs/stably-orca.nix
     ../shared/programs/t3code.nix
     ../shared/programs/steam-defaults.nix
+    ../shared/programs/languagetool.nix
   ];
 
   networking.hostName = "jolly";

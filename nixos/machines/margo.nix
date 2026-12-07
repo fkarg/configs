@@ -56,6 +56,7 @@ in rec
   imports = [
     ../shared/desktops/hyprland-session.nix
     ../shared/policy/writeback.nix
+    ../shared/programs/languagetool.nix
   ];
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];

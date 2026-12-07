@@ -4,6 +4,16 @@
   when: ansible_facts['system'] == 'Darwin'
   tags: [brew_formulae, brew_casks]
 
+- name: Manage the local LanguageTool service
+  include_tasks:
+    file: languagetool.yml
+    apply:
+      tags: [languagetool]
+  when:
+    - ansible_facts['system'] == 'Darwin'
+    - languagetool_service_enabled | default(false) | bool
+  tags: [languagetool]
+
 - include_tasks: autoupdates.yml
   when: ansible_facts['system'] == 'Darwin'
   tags: [autoupdates]

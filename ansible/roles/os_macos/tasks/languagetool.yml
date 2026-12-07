@@ -1,0 +1,10 @@
+---
+- name: Check whether the LanguageTool Homebrew service is loaded
+  ansible.builtin.command: "{{ brew_bin | default('/opt/homebrew/bin/brew') }} services info languagetool --json"
+  register: languagetool_service
+  changed_when: false
+  check_mode: false
+
+- name: Start LanguageTool at login with Homebrew
+  ansible.builtin.command: "{{ brew_bin | default('/opt/homebrew/bin/brew') }} services start languagetool"
+  when: not (languagetool_service.stdout | from_json)[0].loaded

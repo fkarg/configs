@@ -67,6 +67,30 @@ The scheduled `agent-sync both` run removes dated conflict backup directories
 older than seven calendar days on the client and hub. It uses the date in the
 directory name. Dry runs skip pruning.
 
+#### Local LanguageTool
+
+Caeli, jolly, and margo run LanguageTool on loopback at
+`http://localhost:8081/v2`. Proofreading requests stay on the workstation.
+
+- **Caeli** starts the Homebrew service at login. With the Homebrew formula
+  installed by `os_macos`, run
+  `ansible-playbook ansible/site.yml -l caeli --tags languagetool`.
+- **Jolly and margo** start the NixOS service at boot. Stage the new
+  configuration with the machine's usual next-boot procedure
+  ([jolly](docs/jolly.md), [margo](docs/margo.md)) and reboot when convenient.
+
+In each Firefox profile, install the
+[LanguageTool add-on](https://addons.mozilla.org/en-US/firefox/addon/languagetool/).
+Open its settings from the toolbar, expand **Advanced settings**, then set
+**LanguageTool server** to **Local server (localhost)**. If you choose
+**Other server**, enter `http://localhost:8081/v2`. Type
+`Das ist ein Testt.` in a text box and check that Firefox flags the typo.
+The [LanguageTool server guide](https://dev.languagetool.org/http-server)
+describes the custom server setting.
+
+From the repo root, run `sh tests/test_languagetool.sh` with `curl` and `jq`
+installed. It checks German and English proofreading and the listening addresses.
+
 #### Role layers
 
 | Role | Scope | Used by |
