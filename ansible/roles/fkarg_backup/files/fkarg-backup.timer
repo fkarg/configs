@@ -1,0 +1,9 @@
+[Unit]
+Description=Fetch new fkarg.de backups while this workstation is in use
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

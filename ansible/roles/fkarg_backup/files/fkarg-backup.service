@@ -1,0 +1,8 @@
+[Unit]
+Description=Pull and verify fkarg.de backups into Borg
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/state/fkarg-backup/pull
+UMask=0077
+TimeoutStartSec=10min

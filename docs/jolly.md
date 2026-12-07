@@ -2,6 +2,20 @@
 
 Documentation and overview for the Jolly Desktop PC build.
 
+## fkarg.de backups
+
+The Ansible `fkarg_backup` role installs a persistent systemd user timer
+and a private Borg 1.x repository under
+`~/.local/state/fkarg-backup/borg` on the LUKS volume. The timer checks
+hourly for a new daily export and retains 14 daily archives. It catches up
+after sleep or the next login. Check it with
+`systemctl --user status fkarg-backup.timer` and
+`journalctl --user -u fkarg-backup.service`. The latter reports stale
+exports after 48 hours.
+
+The pull identity is scoped to the VPS's read-only backup export. Reapply
+the `fkarg_backup` tag on Jolly after changing its pull setup.
+
 ## Hardware Specifications
 
 ### System Overview

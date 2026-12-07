@@ -1,0 +1,61 @@
+---
+- name: Create the private backup and user timer directories
+  ansible.builtin.file:
+    path: "{{ backup_dir.path }}"
+    state: directory
+    mode: "{{ backup_dir.mode }}"
+  loop:
+    - { path: "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup", mode: '0700' }
+    - { path: "{{ ansible_facts.user_dir }}/.config/systemd/user", mode: '0755' }
+  loop_control:
+    loop_var: backup_dir
+
+- name: Generate the dedicated pull key
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ""
+      - -C
+      - "{{ inventory_hostname }}-fkarg-backup"
+      - -f
+      - "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup/pull-ed25519"
+    creates: "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup/pull-ed25519"
+
+- name: Install Borg in a GC-rooted Nix profile
+  ansible.builtin.command:
+    argv:
+      - nix-build
+      - <nixpkgs>
+      - -A
+      - borgbackup
+      - -o
+      - "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup/borg-tool"
+    creates: "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup/borg-tool/bin/borg"
+
+- name: Install the backup pull program
+  ansible.builtin.copy:
+    src: pull.sh
+    dest: "{{ ansible_facts.user_dir }}/.local/state/fkarg-backup/pull"
+    mode: '0700'
+
+- name: Install the persistent backup timer
+  ansible.builtin.copy:
+    src: "{{ backup_unit }}"
+    dest: "{{ ansible_facts.user_dir }}/.config/systemd/user/{{ backup_unit }}"
+    mode: '0644'
+  loop: [fkarg-backup.service, fkarg-backup.timer]
+  loop_control:
+    loop_var: backup_unit
+  register: fkarg_backup_units
+
+- name: Enable the backup timer
+  ansible.builtin.systemd_service:
+    name: fkarg-backup.timer
+    scope: user
+    daemon_reload: "{{ fkarg_backup_units is changed }}"
+    enabled: true
+    state: started
