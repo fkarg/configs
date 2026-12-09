@@ -67,6 +67,8 @@ allow_local_binding = true
 "cloud-images.ubuntu.com" = "allow"
 "crates.io" = "allow"
 "deb.debian.org" = "allow"
+# Published Rust crate API documentation.
+"docs.rs" = "allow"
 "files.pythonhosted.org" = "allow"
 "galaxy.ansible.com" = "allow"
 "ghcr.io" = "allow"
