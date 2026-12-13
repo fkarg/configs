@@ -56,10 +56,8 @@ diff --git a/chrome/content/zotero/preferences/preferences_account.jsx b/chrome/
 diff --git a/test/tests/webdavTest.js b/test/tests/webdavTest.js
 --- a/test/tests/webdavTest.js
 +++ b/test/tests/webdavTest.js
-@@ -973,6 +973,86 @@
- 	});
- 	
- 	describe("Verify Server", function () {
+@@ -973,1 +973,81 @@
+ 		it("should show an error for a connection error", async function () {
 +		it("should allow password replacement after an initialization read failure", async function () {
 +			Zotero.Prefs.set("sync.storage.url", "127.0.0.1:9999");
 +			let uiController = Zotero.Sync.Runner.getStorageController('webdav');
