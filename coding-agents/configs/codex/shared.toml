@@ -62,6 +62,8 @@ allow_local_binding = true
 "artificialanalysis.ai" = "allow"
 "api.github.com" = "allow"
 "api.openai.com" = "allow"
+# Research papers for algorithm and experiment design.
+"arxiv.org" = "allow"
 "auth.docker.io" = "allow"
 "codeload.github.com" = "allow"
 "cloud-images.ubuntu.com" = "allow"
