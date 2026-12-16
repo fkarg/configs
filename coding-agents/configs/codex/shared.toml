@@ -64,6 +64,7 @@ allow_local_binding = true
 "api.openai.com" = "allow"
 # Research papers for algorithm and experiment design.
 "arxiv.org" = "allow"
+"proceedings.mlr.press" = "allow"
 "auth.docker.io" = "allow"
 "codeload.github.com" = "allow"
 "cloud-images.ubuntu.com" = "allow"
