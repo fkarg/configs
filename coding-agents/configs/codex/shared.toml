@@ -75,6 +75,8 @@ allow_local_binding = true
 # Published Rust crate API documentation.
 "docs.rs" = "allow"
 "files.pythonhosted.org" = "allow"
+# Personal VPS used for site-setup operations.
+"fkarg.de" = "allow"
 "galaxy.ansible.com" = "allow"
 "ghcr.io" = "allow"
 "github-releases.githubusercontent.com" = "allow"
