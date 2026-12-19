@@ -72,6 +72,9 @@ allow_local_binding = true
 "deb.debian.org" = "allow"
 # Public HedgeDoc smoke tests on the personal VPS.
 "doc.fkarg.de" = "allow"
+# Public smoke checks for the calculator and signed-out metrics routes.
+"anno2070.fkarg.de" = "allow"
+"metrics.fkarg.de" = "allow"
 # Published Rust crate API documentation.
 "docs.rs" = "allow"
 "files.pythonhosted.org" = "allow"
@@ -85,6 +88,9 @@ allow_local_binding = true
 "index.crates.io" = "allow"
 # Official Helm chart index and archives for the K3s scaling components.
 "kedacore.github.io" = "allow"
+# Official Kubernetes and operator guide documentation.
+"kubernetes.io" = "allow"
+"www.mkdocs.org" = "allow"
 "mods.factorio.com" = "allow"
 # Pinned Node.js runtime downloads for pnpm-managed projects.
 "nodejs.org" = "allow"
