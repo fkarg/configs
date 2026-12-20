@@ -75,6 +75,9 @@ allow_local_binding = true
 # Public smoke checks for the calculator and signed-out metrics routes.
 "anno2070.fkarg.de" = "allow"
 "metrics.fkarg.de" = "allow"
+# Mealie gateway smoke tests and public Gatus check results.
+"recipes.fkarg.de" = "allow"
+"status.fkarg.de" = "allow"
 # Published Rust crate API documentation.
 "docs.rs" = "allow"
 "files.pythonhosted.org" = "allow"
