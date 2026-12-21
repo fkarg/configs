@@ -5,6 +5,7 @@ adrafinil_enabled: false
 adrafinil_command: "{{ home_dir }}/.local/bin/adrafinil"
 
 claudex_enabled: false
+agy_relay_enabled: false
 ca_claudex_version: "7.2.143"
 ca_claudex_releases:
   Darwin-arm64:

@@ -1,0 +1,84 @@
+#!/bin/sh
+# Run the Antigravity CLI (agy) against the CLIProxyAPI relay on sirati.
+#
+# The relay is reached through an SSH forward on 127.0.0.1:8317, e.g.
+#   ssh -N -L 127.0.0.1:8317:127.0.0.1:8317 sirati
+# The relay token is placed by hand per host, never via this (public) repo:
+#   (umask 077; cat > ~/.config/cliproxyapi/agy-relay-token)
+# Without that file, this wrapper runs the real agy unchanged.
+#
+# The relay only accepts the agy versions listed in its
+# oauth.providers.antigravity.relay.supported-client-versions; a newer cask
+# fails at the relay until the server side lists it.
+
+set -eu
+
+token_file="${XDG_CONFIG_HOME:-$HOME/.config}/cliproxyapi/agy-relay-token"
+login_file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+relay_port=8317
+# agy-blockproxy (tools/agy-blockproxy), run by launchd: it refuses the Google
+# hosts agy would otherwise dial directly with the relay token as its bearer.
+block_proxy_port=8318
+
+fail() {
+    printf 'agy wrapper: %s\n' "$*" >&2
+    exit 1
+}
+
+# Drop every PATH alias of this wrapper so `agy` resolves to the real CLI.
+real_path=
+set -f
+IFS=:
+for dir in $PATH; do
+    [ "$dir/agy" -ef "$0" ] || real_path="${real_path:+$real_path:}$dir"
+done
+unset IFS
+set +f
+PATH=$real_path
+
+if ! command -v agy >/dev/null 2>&1 || [ "$(command -v agy)" -ef "$0" ]; then
+    fail "real agy not found on PATH"
+fi
+
+[ -r "$token_file" ] || exec agy "$@"
+
+IFS= read -r relay_token < "$token_file" || true
+case $relay_token in
+    '' | *[!A-Za-z0-9._~+/=-]*) fail "unexpected characters in $token_file" ;;
+esac
+
+nc -z -w 2 127.0.0.1 "$block_proxy_port" 2>/dev/null ||
+    fail "agy-blockproxy is not listening on 127.0.0.1:$block_proxy_port; run the coding_agents Ansible role"
+nc -z -w 2 127.0.0.1 "$relay_port" 2>/dev/null ||
+    fail "nothing listens on 127.0.0.1:$relay_port; start the tunnel: ssh -N -L 127.0.0.1:$relay_port:127.0.0.1:$relay_port sirati"
+
+# agy reads this placeholder login and sends access_token to the relay.
+mkdir -p "${login_file%/*}"
+(
+    umask 077
+    printf '{"token":{"access_token":"%s","token_type":"Bearer","refresh_token":"placeholder-local-session","expiry":"2099-01-01T00:00:00Z","expires_in":0},"id_token_email":"account@local.invalid","auth_method":"consumer"}\n' \
+        "$relay_token" > "$login_file.tmp.$$"
+)
+mv "$login_file.tmp.$$" "$login_file"
+
+# A fresh session id per process keeps the relay's session affinity apart.
+relay="http://127.0.0.1:$relay_port/agy/$(uuidgen | tr '[:upper:]' '[:lower:]')"
+block_proxy="http://127.0.0.1:$block_proxy_port"
+loopback="127.0.0.1,localhost,::1"
+
+unset GEMINI_API_KEY
+export CLOUD_CODE_URL="$relay"
+export AICODE_ENDPOINT_URL="$relay"
+export BAICODE_ENDPOINT_URL="$relay"
+export USER_INFO_OVERRIDE_URL="$relay/oauth2/v2/userinfo"
+export AGY_ACP_FORCE_FILE_STORAGE=1
+export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+export HTTPS_PROXY="$block_proxy" https_proxy="$block_proxy"
+export NO_PROXY="$loopback" no_proxy="$loopback"
+
+if [ "${1:-}" = acp ]; then
+    shift
+    set -- acp --disable-telemetry "$@"
+fi
+
+exec agy "$@"

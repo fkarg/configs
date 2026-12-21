@@ -1,0 +1,8 @@
+[package]
+name = "agy-blockproxy"
+version = "0.1.0"
+edition = "2024"
+description = "Loopback HTTPS proxy that keeps agy off Google's direct endpoints"
+publish = false
+
+[dependencies]

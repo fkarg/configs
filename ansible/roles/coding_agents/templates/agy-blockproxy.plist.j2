@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>eu.kolai.agy-blockproxy</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{ ca_agy_blockproxy_root }}/release/agy-blockproxy</string>
+		<string>127.0.0.1:8318</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardErrorPath</key>
+	<string>{{ home_dir }}/Library/Logs/agy-blockproxy.log</string>
+</dict>
+</plist>

@@ -22,6 +22,7 @@ cowfile: llama
 direnv: true
 zoxide: true
 claudex_enabled: true
+agy_relay_enabled: true
 adrafinil_enabled: true
 
 # Monitor KVM (Philips 49B2U5900CH): Ctrl+Shift+F12 sends a DDC input-switch

@@ -1,0 +1,61 @@
+# Route agy through the CLIProxyAPI relay (see scripts/agy). macOS only: the
+# block proxy stands in for the per-process hosts override that Linux gets
+# from a mount namespace.
+
+- name: Verify this host supports the agy relay setup
+  assert:
+    that: ansible_facts['system'] == 'Darwin'
+    fail_msg: agy_relay_enabled currently needs launchd (macOS)
+
+- name: Set agy relay paths
+  set_fact:
+    ca_agy_blockproxy_root: "{{ home_dir }}/.local/lib/agy-blockproxy"
+
+# An incremental build in a fixed target dir: it only prints "Compiling" (and
+# only then restarts the LaunchAgent) when the source changed.
+- name: Build agy-blockproxy
+  command:
+    argv:
+      - cargo
+      - build
+      - --release
+      - --locked
+      - --manifest-path
+      - "{{ repo_root }}/tools/agy-blockproxy/Cargo.toml"
+      - --target-dir
+      - "{{ ca_agy_blockproxy_root }}"
+  environment:
+    PATH: "{{ home_dir }}/.cargo/bin:/opt/homebrew/bin:{{ ansible_facts['env']['PATH'] }}"
+  register: ca_agy_blockproxy_build
+  changed_when: "'Compiling ' in ca_agy_blockproxy_build.stderr"
+
+- name: Install the agy-blockproxy LaunchAgent
+  template:
+    src: agy-blockproxy.plist.j2
+    dest: ~/Library/LaunchAgents/eu.kolai.agy-blockproxy.plist
+    mode: "0644"
+  register: ca_agy_blockproxy_plist
+
+# launchd keeps the old job (and binary) running until it is reloaded.
+- name: Reload the agy-blockproxy LaunchAgent
+  shell: |
+    launchctl bootout gui/$(id -u)/eu.kolai.agy-blockproxy 2>/dev/null || true
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/eu.kolai.agy-blockproxy.plist
+  when:
+    - ca_agy_blockproxy_build is changed or ca_agy_blockproxy_plist is changed
+    - not ansible_check_mode
+  changed_when: true
+
+# Its own PATH directory, prepended by the fish config: /opt/homebrew/bin
+# (where the cask links the real agy) sits ahead of ~/.local/bin there.
+- name: Create the agy wrapper directory
+  file:
+    path: "~/.local/lib/agy-wrapper"
+    state: directory
+
+- name: Install the agy relay wrapper
+  file:
+    src: "{{ repo_root }}/scripts/agy"
+    dest: "~/.local/lib/agy-wrapper/agy"
+    state: link
+    force: true
