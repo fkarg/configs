@@ -46,12 +46,13 @@ grep -F "${escape}[s[pull 1/2] -home-pars-Coding-alpha" "$progress_output" || {
 }
 grep -F "${escape}[u${escape}[J[pull 2/2] -home-pars-Coding-beta" "$progress_output"
 grep -F "${escape}[u${escape}[J[pull codex] .codex/sessions" "$progress_output"
+grep -F "${escape}[u${escape}[J[pull agy] .gemini/antigravity-cli" "$progress_output"
 [ "$(grep -F -c "${escape}[s" "$progress_output")" -eq 1 ]
-[ "$(grep -F -c "${escape}[u${escape}[J" "$progress_output")" -eq 2 ]
-[ "$(grep -c -- '--info=progress2' "$progress_args")" -eq 3 ]
-[ "$(grep -c -- '--human-readable' "$progress_args")" -eq 3 ]
-[ "$(grep -c -- '-x' "$progress_args")" -eq 3 ]
-[ "$(grep -c -- '-x' "$ssh_args")" -eq 2 ]
+[ "$(grep -F -c "${escape}[u${escape}[J" "$progress_output")" -eq 3 ]
+[ "$(grep -c -- '--info=progress2' "$progress_args")" -eq 4 ]
+[ "$(grep -c -- '--human-readable' "$progress_args")" -eq 4 ]
+[ "$(grep -c -- '-x' "$progress_args")" -eq 4 ]
+[ "$(grep -c -- '-x' "$ssh_args")" -eq 3 ]
 
 quiet_args="$test_root/quiet-args.log"
 quiet_output="$test_root/quiet-output.log"

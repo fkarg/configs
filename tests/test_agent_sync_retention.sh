@@ -30,7 +30,7 @@ done
 cat >"$fake_bin/ssh" <<'EOF'
 #!/usr/bin/env bash
 case "${*: -1}" in
-	true|'ls -1 .claude/projects 2>/dev/null') ;;
+	true|'ls -1 .claude/projects 2>/dev/null'|'mkdir -p .gemini/antigravity-cli') ;;
 	'bash -s') bash -s ;;
 	*) echo "Unexpected SSH call" >&2; exit 1 ;;
 esac

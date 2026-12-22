@@ -1,5 +1,5 @@
 ---
-# agent-sync: unified Claude Code + Codex session history across hosts.
+# agent-sync: unified Claude Code, Codex and agy session history across hosts.
 #
 # Deliberately a separate role rather than part of `coding_agents`: that role is
 # in the generic `terminal` profile and lands on unfamiliar VMs, which must not
@@ -22,5 +22,5 @@ agent_sync_settle_min: 2
 
 # Backstop interval, in seconds. The SessionEnd hook handles the latency-
 # sensitive path (a finished session is on the hub within seconds), so this only
-# needs to catch crashed sessions and Codex rollouts, which have no hook.
+# needs to catch crashed sessions plus Codex and agy, which have no hook.
 agent_sync_interval: 1800

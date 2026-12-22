@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-sync — unify Claude Code + Codex session history across hosts.
+# agent-sync — unify Claude Code, Codex and agy session history across hosts.
 #
 # WHY THIS EXISTS
 # Claude Code stores each conversation at
@@ -24,6 +24,25 @@
 # ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl, date-partitioned with
 # no path encoding anywhere, so that half is a straight tree sync.
 #
+# agy (Antigravity CLI) is keyed by conversation UUID under
+# ~/.gemini/antigravity-cli, also without path encoding:
+#   conversations/<id>.db   SQLite resume state (`agy --conversation <id>`)
+#   brain/<id>/             transcripts, artifacts, step outputs
+#   annotations/<id>.pbtxt  conversation title
+# The .db files need care: a live session holds them open in WAL mode, and a
+# copy taken then is a torn database. A conversation counts as live while its
+# -wal/-shm sidecar exists or any of its files are inside the settle window;
+# live conversations are skipped wholesale in both directions. See agy_*().
+#
+# Resume is portable here too: a .db copied into another $HOME and resumed from
+# an unrelated cwd, with no conversation_summaries.db, keeps its full history
+# (verified directly; agy reindexes the .db files it finds). Tool calls inside
+# the history still name the origin host's absolute paths, of course.
+#
+# Retention: agy itself never ages conversations out. Deletion only happens
+# through an explicit `agy conversations clean`, and even then the hub copy
+# survives, because nothing here passes --delete.
+#
 # SAFETY RULES (deliberate, do not "simplify" away)
 #   --update    newest mtime wins, so the hub arbitrates when the same session
 #               was resumed on two hosts. Transcripts are append-only, so newest
@@ -42,10 +61,13 @@
 #               next run picks them up once quiet.
 #
 # Usage:
-#   agent-sync             push, then pull
-#   agent-sync push        local -> hub
-#   agent-sync pull        hub -> local
+#   agent-sync [MODE] [HARNESS...]
+#     MODE      both (default: push, then pull) | push | pull
+#     HARNESS   claude | codex | agy; default all. A bare harness implies both,
+#               so `agent-sync agy` syncs only agy, in both directions.
 #   agent-sync file PATH   push a single transcript (used by the SessionEnd hook)
+#   agent-sync stats       sessions and size per harness, local vs hub
+#   agent-sync state       last runs, lock, schedule, pending and conflict files
 #
 # Env overrides: AGENT_SYNC_HUB, AGENT_SYNC_CANON_HOME, AGENT_SYNC_SETTLE_MIN,
 # AGENT_SYNC_PROGRESS.
@@ -60,6 +82,11 @@ CLAUDE_LOCAL="$HOME/.claude/projects"
 CODEX_LOCAL="$HOME/.codex/sessions"
 CLAUDE_REMOTE=".claude/projects"
 CODEX_REMOTE=".codex/sessions"
+
+HARNESSES=(claude codex agy)
+
+# Outcome of the last full runs, one line each, read back by `agent-sync state`.
+STATE_FILE="$HOME/.agent-sync.state"
 
 STAMP="$(date +%F)"
 LOCAL_BACKUP="$HOME/.agent-sync-conflicts/$STAMP"
@@ -262,7 +289,7 @@ push_claude() {
 			--backup --backup-dir="$REMOTE_BACKUP/$canon" \
 			--files-from=- -e "$SSH_CMD" \
 			"$dir" "$HUB:$CLAUDE_REMOTE/$canon/" ||
-			log "push failed for $name"
+			fail_step "push failed for $name"
 	done
 }
 
@@ -290,7 +317,7 @@ pull_claude() {
 			--backup --backup-dir="$LOCAL_BACKUP/$name" \
 			-e "$SSH_CMD" \
 			"$HUB:$CLAUDE_REMOTE/$canon/" "$CLAUDE_LOCAL/$name/" ||
-			log "pull failed for $canon"
+			fail_step "pull failed for $canon"
 		# Don't leave an empty directory behind if the hub had nothing for it.
 		rmdir "$CLAUDE_LOCAL/$name" 2>/dev/null
 	done
@@ -306,7 +333,7 @@ push_codex() {
 		--backup --backup-dir="$REMOTE_BACKUP/codex-sessions" \
 		--files-from=- -e "$SSH_CMD" \
 		"$CODEX_LOCAL/" "$HUB:$CODEX_REMOTE/" ||
-		log "codex push failed"
+		fail_step "codex push failed"
 }
 
 pull_codex() {
@@ -316,7 +343,93 @@ pull_codex() {
 		--backup --backup-dir="$LOCAL_BACKUP/codex-sessions" \
 		-e "$SSH_CMD" \
 		"$HUB:$CODEX_REMOTE/" "$CODEX_LOCAL/" ||
-		log "codex pull failed"
+		fail_step "codex pull failed"
+}
+
+# ---------------------------------------------------------------- agy --------
+
+AGY_LOCAL="$HOME/.gemini/antigravity-cli"
+AGY_REMOTE=".gemini/antigravity-cli"
+
+# Never synced:
+#   brain/*/scratch/ — the agent's throwaway workspace; it dwarfs everything
+#     else (one conversation alone held 100 MB) and is not history.
+#   *.db-wal, *.db-shm — SQLite sidecars of a live session, meaningless apart
+#     from the open handle that owns them.
+#   conversation_summaries.db, history.jsonl, implicit/, … — everything outside
+#     the three per-conversation trees: rebuildable indexes (agy reindexes
+#     whatever .db files it finds) or single files every host appends to, which
+#     newest-wins would merge destructively.
+
+# Print the IDs of conversations a running agy may be writing to.
+agy_live_ids() {
+	(
+		cd "$AGY_LOCAL" 2>/dev/null || exit 0
+		{
+			find conversations -type f \( -name '*.db-wal' -o -name '*.db-shm' \) 2>/dev/null
+			find conversations annotations -type f -mmin "-$SETTLE_MIN" 2>/dev/null
+			find brain -type f -mmin "-$SETTLE_MIN" 2>/dev/null
+		} | awk -F/ '{ id = $2; sub(/\..*$/, "", id); if (id != "") print id }' | sort -u
+	)
+}
+
+# Settled files of non-live conversations, relative to $AGY_LOCAL.
+agy_push_files() {
+	local live="$1"
+	(cd "$AGY_LOCAL" 2>/dev/null && find conversations brain annotations -type f 2>/dev/null) |
+		grep -v -e '\.db-wal$' -e '\.db-shm$' -e '^brain/[^/]*/scratch/' |
+		AGY_LIVE="$live" awk -F/ '
+			BEGIN { n = split(ENVIRON["AGY_LIVE"], ids, "\n"); for (i = 1; i <= n; i++) skip[ids[i]] = 1 }
+			{ id = $2; sub(/\..*$/, "", id); if (!(id in skip)) print }'
+}
+
+push_agy() {
+	[ -d "$AGY_LOCAL" ] || return 0
+	local live list
+	live="$(agy_live_ids)"
+	list="$(agy_push_files "$live")"
+	[ -n "$list" ] || return 0
+	show_progress "push agy" "$AGY_REMOTE"
+	# rsync creates only the last path component of the destination.
+	if [ -z "${AGENT_SYNC_DRY:-}" ]; then
+		$SSH_CMD "$HUB" "mkdir -p $AGY_REMOTE" || {
+			fail_step "agy push failed: cannot create $AGY_REMOTE on $HUB"
+			return 0
+		}
+	fi
+	printf '%s\n' "$list" | rsync -a --update "${RSYNC_EXTRA[@]}" "${RSYNC_PROGRESS[@]}" \
+		--backup --backup-dir="$REMOTE_BACKUP/agy" \
+		--files-from=- -e "$SSH_CMD" \
+		"$AGY_LOCAL/" "$HUB:$AGY_REMOTE/" ||
+		fail_step "agy push failed"
+}
+
+pull_agy() {
+	local id live
+	local filters=(--exclude='*.db-wal' --exclude='*.db-shm' --exclude='/brain/*/scratch/')
+	# Replacing the .db under a running session would split it from its WAL.
+	live="$(agy_live_ids)"
+	while IFS= read -r id; do
+		[ -n "$id" ] || continue
+		filters+=(--exclude="/conversations/$id.*" --exclude="/brain/$id/" --exclude="/annotations/$id.*")
+	done <<<"$live"
+	filters+=(--include='/conversations/***' --include='/brain/***' --include='/annotations/***' --exclude='*')
+	if [ -n "${AGENT_SYNC_DRY:-}" ]; then
+		[ -d "$AGY_LOCAL" ] || return 0
+	else
+		mkdir -p "$AGY_LOCAL" || return 0
+		# A host that has never pushed must not fail on a missing source.
+		$SSH_CMD "$HUB" "mkdir -p $AGY_REMOTE" || {
+			fail_step "agy pull failed: cannot reach $AGY_REMOTE on $HUB"
+			return 0
+		}
+	fi
+	show_progress "pull agy" "$AGY_REMOTE"
+	rsync -a --update "${RSYNC_EXTRA[@]}" "${RSYNC_PROGRESS[@]}" "${filters[@]}" \
+		--backup --backup-dir="$LOCAL_BACKUP/agy" \
+		-e "$SSH_CMD" \
+		"$HUB:$AGY_REMOTE/" "$AGY_LOCAL/" ||
+		fail_step "agy pull failed"
 }
 
 # Push exactly one transcript. Used by the SessionEnd hook, where the file is
@@ -343,7 +456,153 @@ push_file() {
 		log "single-file push failed for $rel"
 }
 
-case "${1:-both}" in
+# ------------------------------------------------------- stats / state -------
+
+# Every harness keeps one file per session somewhere below its root. Count
+# those, not directories: Claude nests subagent transcripts beside the session.
+#   claude  <project>/<uuid>.jsonl
+#   codex   YYYY/MM/DD/rollout-*.jsonl
+#   agy     conversations/<uuid>.db
+# The probe runs as-is locally and, via bash -s, on the hub; it prints
+# "<harness> <sessions> <bytes>" for each harness asked for.
+stats_probe() {
+	local h root pattern depth n kb
+	for h in "$@"; do
+		case $h in
+		claude) root=.claude/projects pattern='*.jsonl' depth=2 ;;
+		codex) root=.codex/sessions pattern='rollout-*.jsonl' depth=4 ;;
+		agy) root=.gemini/antigravity-cli pattern='*.db' depth=2 ;;
+		esac
+		if [ -d "$root" ]; then
+			n="$(find "$root" -mindepth "$depth" -maxdepth "$depth" -type f -name "$pattern" \
+				\( -path '*/conversations/*' -o ! -path '*/antigravity-cli/*' \) 2>/dev/null | wc -l)"
+			if [ "$h" = agy ]; then
+				kb="$(cd "$root" && du -sk conversations brain annotations 2>/dev/null |
+					awk '{ s += $1 } END { print s + 0 }')"
+			else
+				kb="$(du -sk "$root" 2>/dev/null | awk '{ print $1 }')"
+			fi
+		else
+			n=0 kb=0
+		fi
+		printf '%s %d %d\n' "$h" "$n" "$((kb * 1024))"
+	done
+}
+
+human() {
+	awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u); i = 1
+		while (b >= 1024 && i < 5) { b /= 1024; i++ }
+		printf(i == 1 ? "%d %s" : "%.1f %s", b, u[i]) }'
+}
+
+cmd_stats() {
+	local local_out hub_out h ln hn lb hb
+	local_out="$(cd "$HOME" 2>/dev/null && stats_probe "${SELECTED[@]}")"
+	if hub_reachable; then
+		hub_out="$({
+			declare -f stats_probe
+			printf 'stats_probe %s\n' "${SELECTED[*]}"
+		} | $SSH_CMD "$HUB" 'bash -s' 2>/dev/null)"
+	else
+		hub_out=""
+		log "hub unreachable; showing local numbers only"
+	fi
+	printf '%-8s %10s %12s   %10s %12s\n' harness local size hub size
+	for h in "${SELECTED[@]}"; do
+		read -r _ ln lb <<<"$(grep "^$h " <<<"$local_out")"
+		ln="${ln:-0}" lb="${lb:-0}"
+		if [ -n "$hub_out" ]; then
+			read -r _ hn hb <<<"$(grep "^$h " <<<"$hub_out")"
+			printf '%-8s %10s %12s   %10s %12s\n' "$h" "$ln" "$(human "$lb")" "$hn" "$(human "$hb")"
+		else
+			printf '%-8s %10s %12s   %10s %12s\n' "$h" "$ln" "$(human "$lb")" - -
+		fi
+	done
+}
+
+# Files waiting for the next run: modified within the settle window, or (agy)
+# belonging to a conversation a running agy holds open.
+pending_count() {
+	case $1 in
+	claude) find "$CLAUDE_LOCAL" -type f -mmin "-$SETTLE_MIN" 2>/dev/null | wc -l ;;
+	codex) find "$CODEX_LOCAL" -type f -mmin "-$SETTLE_MIN" 2>/dev/null | wc -l ;;
+	agy) agy_live_ids | grep -c . ;;
+	esac
+}
+
+cmd_state() {
+	local h n line lock_pid
+	echo "hub:       $HUB ($(hub_reachable && echo reachable || echo unreachable))"
+	if [ -f "$LOCKDIR/pid" ] && read -r lock_pid <"$LOCKDIR/pid" &&
+		kill -0 "$lock_pid" 2>/dev/null; then
+		echo "running:   pid $lock_pid, since $(ps -o lstart= -p "$lock_pid" 2>/dev/null | sed 's/^ *//')"
+	else
+		echo "running:   no"
+	fi
+	if [ "$(uname -s)" = Darwin ]; then
+		if launchctl print "gui/$(id -u)/eu.kolai.agent-sync" >/dev/null 2>&1; then
+			echo "schedule:  launchd eu.kolai.agent-sync loaded"
+		else
+			echo "schedule:  launchd eu.kolai.agent-sync NOT loaded"
+		fi
+	else
+		line="$(systemctl --user list-timers agent-sync.timer --no-legend 2>/dev/null | head -1)"
+		echo "schedule:  ${line:-agent-sync.timer not active}"
+	fi
+	echo "last runs:"
+	if [ -s "$STATE_FILE" ]; then
+		sed 's/^/  /' "$STATE_FILE"
+	else
+		echo "  none recorded"
+	fi
+	echo "pending:"
+	for h in "${SELECTED[@]}"; do
+		n="$(pending_count "$h" | tr -d ' ')"
+		if [ "$h" = agy ]; then
+			printf '  %-7s %s live conversation(s), skipped until idle\n' "$h" "$n"
+		else
+			printf '  %-7s %s file(s) younger than %s min\n' "$h" "$n" "$SETTLE_MIN"
+		fi
+	done
+	n="$(find "${LOCAL_BACKUP%/*}" -type f 2>/dev/null | wc -l | tr -d ' ')"
+	echo "conflicts: $n backed-up file(s) in ${LOCAL_BACKUP%/*}"
+}
+
+# Record how a full run went for `agent-sync state`, replacing the line for the
+# same mode and harness set.
+record_run() {
+	[ -z "${AGENT_SYNC_DRY:-}" ] || return 0
+	local key="$1 ${SELECTED[*]}" result=ok tmp
+	[ "$FAILED" -eq 0 ] || result="FAILED ($FAILED step(s))"
+	tmp="$STATE_FILE.tmp.$$"
+	{
+		grep -v -F -x -e "" "$STATE_FILE" 2>/dev/null | awk -v k="$key" 'index($0, k ": ") != 1'
+		printf '%s: %s at %s\n' "$key" "$result" "$(date '+%F %T')"
+	} >"$tmp" && mv "$tmp" "$STATE_FILE"
+}
+
+FAILED=0
+fail_step() {
+	FAILED=$((FAILED + 1))
+	log "$@"
+}
+
+usage() {
+	cat >&2 <<'EOF'
+usage: agent-sync [both|push|pull] [claude|codex|agy ...]
+       agent-sync stats [claude|codex|agy ...]
+       agent-sync state [claude|codex|agy ...]
+       agent-sync file PATH
+With no harness, all of them. A bare harness list means both directions.
+EOF
+}
+
+mode=both
+case "${1:-}" in
+both | push | pull | stats | state)
+	mode=$1
+	shift
+	;;
 file)
 	[ $# -ge 2 ] || {
 		log "file mode needs a path"
@@ -351,39 +610,57 @@ file)
 	}
 	hub_reachable || exit 0
 	push_file "$2"
+	exit 0
 	;;
-push)
-	hub_reachable || {
-		log "hub unreachable"
-		exit 0
-	}
-	take_lock
-	push_claude
-	push_codex
-	;;
-pull)
-	hub_reachable || {
-		log "hub unreachable"
-		exit 0
-	}
-	take_lock
-	pull_claude
-	pull_codex
-	;;
-both)
-	hub_reachable || {
-		log "hub unreachable"
-		exit 0
-	}
-	take_lock
-	prune_conflict_backups
-	push_claude
-	push_codex
-	pull_claude
-	pull_codex
-	;;
-*)
-	log "usage: agent-sync [push|pull|both|file PATH]"
-	exit 1
+-h | --help | help)
+	usage
+	exit 0
 	;;
 esac
+
+SELECTED=()
+for arg in "$@"; do
+	case " ${HARNESSES[*]} " in
+	*" $arg "*)
+		case " ${SELECTED[*]-} " in
+		*" $arg "*) ;;
+		*) SELECTED+=("$arg") ;;
+		esac
+		;;
+	*)
+		log "unknown argument: $arg"
+		usage
+		exit 1
+		;;
+	esac
+done
+[ ${#SELECTED[@]} -gt 0 ] || SELECTED=("${HARNESSES[@]}")
+
+case $mode in
+stats)
+	cmd_stats
+	exit 0
+	;;
+state)
+	cmd_state
+	exit 0
+	;;
+esac
+
+hub_reachable || {
+	log "hub unreachable"
+	exit 0
+}
+take_lock
+# Conflict backups are shared by all harnesses; only an unrestricted full run
+# prunes them, so a narrow `agent-sync agy` stays a narrow operation.
+if [ "$mode" = both ] && [ ${#SELECTED[@]} -eq ${#HARNESSES[@]} ]; then
+	prune_conflict_backups
+fi
+if [ "$mode" != pull ]; then
+	for h in "${SELECTED[@]}"; do "push_$h"; done
+fi
+if [ "$mode" != push ]; then
+	for h in "${SELECTED[@]}"; do "pull_$h"; done
+fi
+record_run "$mode"
