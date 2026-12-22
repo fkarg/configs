@@ -42,6 +42,15 @@
     force: true
   tags: [codex]
 
+# Conversation lister behind the `agyr` fish function.
+- name: Install agy-sessions
+  file:
+    src: "{{ repo_root }}/scripts/agy-sessions"
+    dest: "~/.local/bin/agy-sessions"
+    state: link
+    force: true
+  tags: [agy]
+
 # Claude hooks call it on every host (settings.json is shared); it exits as a
 # no-op on macOS, where adrafinil does this job.
 - name: Install agent-awake

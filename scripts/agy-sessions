@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""List resumable agy conversations, one tab-separated line each.
+
+    <id> \t <age> \t <modified> \t <title> \t <location>
+
+Newest first. Only titled conversations are listed: agy titles every top-level
+conversation and leaves subagents untitled. Conversations open in a running
+agy are left out, since resuming one twice would interleave two writers. agy
+holds an flock on presence/<id>.lock for as long as a conversation is open,
+which is exact even for an idle session whose WAL is already checkpointed.
+
+The metadata comes from agy's own index (conversation_summaries.db) when it
+has a row. Conversations that arrived through agent-sync from another host are
+not in that index until agy reindexes, so for those the title is read from
+annotations/<id>.pbtxt and the workspace from the conversation .db itself.
+Every database is opened immutable, which never takes a lock and never
+touches a live agy.
+"""
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(os.environ.get("AGY_HOME", Path.home() / ".gemini/antigravity-cli"))
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+FILE_URI = re.compile(rb"file://(/[^\x00-\x1f\"]+)")
+
+
+def connect(path):
+    return sqlite3.connect(f"file:{path}?immutable=1", uri=True)
+
+
+def index_rows():
+    """{id: (title, workspace, parent)} from agy's summaries index."""
+    path = ROOT / "conversation_summaries.db"
+    if not path.exists():
+        return {}
+    try:
+        with connect(path) as db:
+            rows = db.execute(
+                "select conversation_id, title, workspace_uris, parent_conversation_id"
+                " from conversation_summaries"
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    out = {}
+    for cid, title, uris, parent in rows:
+        try:
+            workspace = (json.loads(uris or "[]") or [""])[0]
+        except ValueError:
+            workspace = ""
+        out[cid] = (title or "", workspace, parent or "")
+    return out
+
+
+def annotation_title(cid):
+    try:
+        text = (ROOT / "annotations" / f"{cid}.pbtxt").read_text(errors="replace")
+    except OSError:
+        return ""
+    match = re.search(r'title:\s*"((?:[^"\\]|\\.)*)"', text)
+    return match.group(1).encode().decode("unicode_escape", "replace") if match else ""
+
+
+def db_workspace(db_path):
+    try:
+        with connect(db_path) as db:
+            row = db.execute("select data from trajectory_metadata_blob limit 1").fetchone()
+    except sqlite3.Error:
+        return ""
+    match = FILE_URI.search(row[0]) if row and row[0] else None
+    return "file://" + match.group(1).decode(errors="replace") if match else ""
+
+
+def location(uri):
+    if not uri:
+        return "?"
+    path = unquote(uri[len("file://"):] if uri.startswith("file://") else uri)
+    # Conversations from other hosts carry that host's home; show either as ~.
+    path = re.sub(r"^(/Users/[^/]+|/home/[^/]+)(?=/|$)", "~", path)
+    return path
+
+
+def in_use(cid):
+    try:
+        fd = os.open(ROOT / "presence" / f"{cid}.lock", os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def age(seconds):
+    for unit, size in (("y", 31536000), ("w", 604800), ("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{int(seconds // size)}{unit}"
+    return "now"
+
+
+def main():
+    conversations = ROOT / "conversations"
+    if not conversations.is_dir():
+        return
+    index = index_rows()
+    now = time.time()
+    rows = []
+    for db_path in conversations.glob("*.db"):
+        cid = db_path.stem
+        if not UUID.match(cid) or in_use(cid):
+            continue
+        title, workspace, parent = index.get(cid, ("", "", ""))
+        if parent:
+            continue
+        title = title or annotation_title(cid)
+        if not title:
+            continue
+        workspace = workspace or db_workspace(db_path)
+        mtime = db_path.stat().st_mtime
+        rows.append((mtime, cid, title, location(workspace)))
+    rows.sort(reverse=True)
+    # Pad the display fields so fzf shows aligned columns; fields stay
+    # tab-separated, and trailing spaces never change what fzf matches.
+    titles = [t.replace("\t", " ").replace("\n", " ") for _, _, t, _ in rows]
+    width = min(max((len(t) for t in titles), default=0), 60)
+    out = sys.stdout
+    for (mtime, cid, _, loc), title in zip(rows, titles):
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))
+        out.write(f"{cid}\t{age(now - mtime):>4} \t{stamp} \t{title:<{width}} \t{loc}\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass
