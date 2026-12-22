@@ -66,8 +66,10 @@
 #     HARNESS   claude | codex | agy; default all. A bare harness implies both,
 #               so `agent-sync agy` syncs only agy, in both directions.
 #   agent-sync file PATH   push a single transcript (used by the SessionEnd hook)
-#   agent-sync stats       sessions and size per harness, local vs hub
+#   agent-sync stats       sessions and size per harness, local vs hub (cached
+#                          hub numbers are shown instantly; --live waits)
 #   agent-sync state       last runs, lock, schedule, pending and conflict files
+#                          (never waits on the hub longer than a few seconds)
 #
 # Env overrides: AGENT_SYNC_HUB, AGENT_SYNC_CANON_HOME, AGENT_SYNC_SETTLE_MIN,
 # AGENT_SYNC_PROGRESS.
@@ -495,29 +497,104 @@ human() {
 		printf(i == 1 ? "%d %s" : "%.1f %s", b, u[i]) }'
 }
 
-cmd_stats() {
-	local local_out hub_out h ln hn lb hb
-	local_out="$(cd "$HOME" 2>/dev/null && stats_probe "${SELECTED[@]}")"
-	if hub_reachable; then
-		hub_out="$({
-			declare -f stats_probe
-			printf 'stats_probe %s\n' "${SELECTED[*]}"
-		} | $SSH_CMD "$HUB" 'bash -s' 2>/dev/null)"
+# stats and state are interactive, so they never wait on the hub for long:
+# local numbers come first, the hub gets one query with a hard deadline, and
+# whatever the hub last reported is cached for when it is slow or offline.
+HUB_DEADLINE="${AGENT_SYNC_HUB_TIMEOUT:-4}"
+HUB_CACHE="$HOME/.agent-sync.hub-stats.$(printf '%s' "$HUB" | tr -c 'A-Za-z0-9._-' _)"
+# Cached hub numbers younger than this are shown without waiting at all.
+HUB_CACHE_FRESH="${AGENT_SYNC_HUB_CACHE_FRESH:-900}"
+
+# Run "$@" with stdin from the caller, killing it after $HUB_DEADLINE seconds.
+# Portable: macOS has no timeout(1) without coreutils.
+with_deadline() {
+	"$@" &
+	local pid=$! watcher
+	# The watcher must not hold the caller's stdout: a $(...) waits for every
+	# writer, so an orphaned sleep would stretch each call to the full deadline.
+	(sleep "$HUB_DEADLINE" && kill "$pid" 2>/dev/null) >/dev/null 2>&1 </dev/null &
+	watcher=$!
+	wait "$pid" 2>/dev/null
+	local status=$?
+	kill "$watcher" 2>/dev/null
+	wait "$watcher" 2>/dev/null
+	return "$status"
+}
+
+# A full sync holds the shared ControlMaster connection; on a slow uplink every
+# request multiplexed behind its transfer queues for seconds. Interactive
+# queries open their own connection instead.
+quick_ssh() {
+	ssh -x -o BatchMode=yes -o ConnectTimeout="$HUB_DEADLINE" -o ControlPath=none "$HUB" "$@"
+}
+
+# Ask the hub for its numbers and refresh the cache. Prints the probe output;
+# fails when the hub did not answer in time.
+hub_stats() {
+	local out
+	out="$({
+		declare -f stats_probe
+		printf 'stats_probe %s\n' "${HARNESSES[*]}"
+	} | with_deadline quick_ssh 'bash -s' 2>/dev/null)" || return 1
+	[ -n "$out" ] || return 1
+	if [ -z "${AGENT_SYNC_DRY:-}" ]; then
+		printf '%s\n%s\n' "$(date +%s)" "$out" >"$HUB_CACHE.tmp.$$" &&
+			mv "$HUB_CACHE.tmp.$$" "$HUB_CACHE"
+	fi
+	printf '%s\n' "$out"
+}
+
+ago() {
+	local s=$(($(date +%s) - $1))
+	if [ "$s" -lt 120 ]; then echo "${s}s"
+	elif [ "$s" -lt 7200 ]; then echo "$((s / 60))m"
+	elif [ "$s" -lt 172800 ]; then echo "$((s / 3600))h"
+	else echo "$((s / 86400))d"; fi
+}
+
+stats_row() {
+	local h=$1 local_out=$2 hub_out=$3 ln lb hn hb
+	read -r _ ln lb <<<"$(grep "^$h " <<<"$local_out")"
+	read -r _ hn hb <<<"$(grep "^$h " <<<"$hub_out")"
+	if [ -n "${hn:-}" ]; then
+		printf '%-8s %10s %12s   %10s %12s\n' "$h" "${ln:-0}" "$(human "${lb:-0}")" "$hn" "$(human "$hb")"
 	else
-		hub_out=""
-		log "hub unreachable; showing local numbers only"
+		printf '%-8s %10s %12s   %10s %12s\n' "$h" "${ln:-0}" "$(human "${lb:-0}")" - -
+	fi
+}
+
+cmd_stats() {
+	local local_out hub_out="" note h tmp stamp=0 hub_pid
+	[ -s "$HUB_CACHE" ] && read -r stamp <"$HUB_CACHE"
+	if [ "${LIVE:-0}" -eq 0 ] && [ $(($(date +%s) - stamp)) -lt "$HUB_CACHE_FRESH" ]; then
+		# Fresh enough: answer instantly, refresh for next time in the
+		# background, detached so the terminal never waits on it.
+		(hub_stats </dev/null >/dev/null 2>&1 &)
+		local_out="$(cd "$HOME" 2>/dev/null && stats_probe "${SELECTED[@]}")"
+		hub_out="$(tail -n +2 "$HUB_CACHE")"
+		note="hub: as of $(ago "$stamp") ago (refreshing in background; --live to wait)"
+	else
+		tmp="$(mktemp "${TMPDIR:-/tmp}/agent-sync-stats.XXXXXX")"
+		# Query the hub while the local tree is walked.
+		hub_stats >"$tmp" &
+		hub_pid=$!
+		local_out="$(cd "$HOME" 2>/dev/null && stats_probe "${SELECTED[@]}")"
+		if wait "$hub_pid" && [ -s "$tmp" ]; then
+			hub_out="$(cat "$tmp")"
+			note="hub: live"
+		elif [ "$stamp" -gt 0 ]; then
+			hub_out="$(tail -n +2 "$HUB_CACHE")"
+			note="hub: no answer within ${HUB_DEADLINE}s; showing numbers from $(ago "$stamp") ago"
+		else
+			note="hub: no answer within ${HUB_DEADLINE}s; no cached numbers yet"
+		fi
+		rm -f "$tmp"
 	fi
 	printf '%-8s %10s %12s   %10s %12s\n' harness local size hub size
 	for h in "${SELECTED[@]}"; do
-		read -r _ ln lb <<<"$(grep "^$h " <<<"$local_out")"
-		ln="${ln:-0}" lb="${lb:-0}"
-		if [ -n "$hub_out" ]; then
-			read -r _ hn hb <<<"$(grep "^$h " <<<"$hub_out")"
-			printf '%-8s %10s %12s   %10s %12s\n' "$h" "$ln" "$(human "$lb")" "$hn" "$(human "$hb")"
-		else
-			printf '%-8s %10s %12s   %10s %12s\n' "$h" "$ln" "$(human "$lb")" - -
-		fi
+		stats_row "$h" "$local_out" "$hub_out"
 	done
+	echo "$note"
 }
 
 # Files waiting for the next run: modified within the settle window, or (agy)
@@ -531,11 +608,16 @@ pending_count() {
 }
 
 cmd_state() {
-	local h n line lock_pid
-	echo "hub:       $HUB ($(hub_reachable && echo reachable || echo unreachable))"
+	local h n line lock_pid tmp hub_pid stamp
+	tmp="$(mktemp "${TMPDIR:-/tmp}/agent-sync-state.XXXXXX")"
+	# Reachability check runs alongside the local checks, under the deadline.
+	(with_deadline quick_ssh true </dev/null >/dev/null 2>&1 && echo reachable >"$tmp") &
+	hub_pid=$!
+	local out
+	out="$(
 	if [ -f "$LOCKDIR/pid" ] && read -r lock_pid <"$LOCKDIR/pid" &&
 		kill -0 "$lock_pid" 2>/dev/null; then
-		echo "running:   pid $lock_pid, since $(ps -o lstart= -p "$lock_pid" 2>/dev/null | sed 's/^ *//')"
+		echo "running:   pid $lock_pid, since $(ps -o lstart= -p "$lock_pid" 2>/dev/null | sed 's/^ *//; s/ *$//')"
 	else
 		echo "running:   no"
 	fi
@@ -566,6 +648,20 @@ cmd_state() {
 	done
 	n="$(find "${LOCAL_BACKUP%/*}" -type f 2>/dev/null | wc -l | tr -d ' ')"
 	echo "conflicts: $n backed-up file(s) in ${LOCAL_BACKUP%/*}"
+	)"
+	wait "$hub_pid"
+	if [ -s "$tmp" ]; then
+		echo "hub:       $HUB (reachable)"
+	else
+		line=""
+		if [ -s "$HUB_CACHE" ]; then
+			read -r stamp <"$HUB_CACHE"
+			line="; last answered $(ago "$stamp") ago"
+		fi
+		echo "hub:       $HUB (no answer within ${HUB_DEADLINE}s$line)"
+	fi
+	rm -f "$tmp"
+	printf '%s\n' "$out"
 }
 
 # Record how a full run went for `agent-sync state`, replacing the line for the
@@ -590,10 +686,12 @@ fail_step() {
 usage() {
 	cat >&2 <<'EOF'
 usage: agent-sync [both|push|pull] [claude|codex|agy ...]
-       agent-sync stats [claude|codex|agy ...]
+       agent-sync stats [--live] [claude|codex|agy ...]
        agent-sync state [claude|codex|agy ...]
        agent-sync file PATH
 With no harness, all of them. A bare harness list means both directions.
+stats shows cached hub numbers instantly; --live waits (at most
+AGENT_SYNC_HUB_TIMEOUT, default 4s) for current ones.
 EOF
 }
 
@@ -619,7 +717,12 @@ file)
 esac
 
 SELECTED=()
+LIVE=0
 for arg in "$@"; do
+	if [ "$arg" = --live ] && [ "$mode" = stats ]; then
+		LIVE=1
+		continue
+	fi
 	case " ${HARNESSES[*]} " in
 	*" $arg "*)
 		case " ${SELECTED[*]-} " in

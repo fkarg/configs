@@ -66,9 +66,12 @@ See `ansible/inventory/host_vars/terminal.yml` for the knobs it exposes.
 `agent-sync` syncs Claude Code, Codex and agy (Antigravity CLI) sessions through
 the hub, so any host can resume them. `agent-sync [push|pull] [claude|codex|agy]`
 limits a run to one direction or harness. `agent-sync stats` compares session
-counts and sizes with the hub. `agent-sync state` shows recent runs, the
-schedule and any files still waiting to sync. For agy, `agyr` lets you pick a
-conversation with fzf and resumes it.
+counts and sizes with the hub. It shows the last hub numbers immediately and
+refreshes them in the background; add `--live` to wait for current ones.
+`agent-sync state` shows recent runs, the schedule and any files still waiting
+to sync. Neither waits more than four seconds for an unreachable hub. For agy,
+`agyr` lists idle, titled conversations by last change with their project
+directory. Pick one with fzf to resume it.
 
 The scheduled `agent-sync both` run removes dated conflict backup directories
 older than seven calendar days on the client and hub. It uses the date in the
