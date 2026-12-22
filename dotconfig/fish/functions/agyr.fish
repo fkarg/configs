@@ -34,6 +34,8 @@ function agyr --description 'Pick an agy conversation with fzf and resume it'
 
     # Fields: id, age, modified, title, location. fzf shows 2.. and matches
     # title and location only, so a query never hits on the ID or the date.
+    # --nth counts fields of the --with-nth view: 3,4 = title, location.
+    # Terms combine across both, e.g. `pitch marketing`.
     set -l rows (agy-sessions)
     if test (count $rows) -eq 0
         echo "agyr: no idle, titled agy conversations" >&2
@@ -42,7 +44,7 @@ function agyr --description 'Pick an agy conversation with fzf and resume it'
 
     set -l brain ~/.gemini/antigravity-cli/brain
     set -l pick (printf '%s\n' $rows | fzf \
-        --delimiter '\t' --with-nth '2..' --nth '4,5' \
+        --delimiter '\t' --with-nth '2..' --nth '3,4' \
         --tiebreak index --layout reverse --tabstop 1 \
         --query "$argv" --prompt 'agy resume> ' \
         --preview "printf '%s\n%s\n\n' {4} {5}; jq -r 'select(.type==\"USER_INPUT\") | .content' $brain/{1}/.system_generated/logs/transcript.jsonl 2>/dev/null | head -c 6000" \
