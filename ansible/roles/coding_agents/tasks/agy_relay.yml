@@ -32,15 +32,15 @@
 - name: Install the agy-blockproxy LaunchAgent
   template:
     src: agy-blockproxy.plist.j2
-    dest: ~/Library/LaunchAgents/eu.kolai.agy-blockproxy.plist
+    dest: ~/Library/LaunchAgents/de.fkarg.agy-blockproxy.plist
     mode: "0644"
   register: ca_agy_blockproxy_plist
 
 # launchd keeps the old job (and binary) running until it is reloaded.
 - name: Reload the agy-blockproxy LaunchAgent
   shell: |
-    launchctl bootout gui/$(id -u)/eu.kolai.agy-blockproxy 2>/dev/null || true
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/eu.kolai.agy-blockproxy.plist
+    launchctl bootout gui/$(id -u)/de.fkarg.agy-blockproxy 2>/dev/null || true
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.fkarg.agy-blockproxy.plist
   when:
     - ca_agy_blockproxy_build is changed or ca_agy_blockproxy_plist is changed
     - not ansible_check_mode

@@ -12,5 +12,5 @@
 - name: Install brew cleanup LaunchAgent
   template:
     src: brew-cleanup.plist.j2
-    dest: ~/Library/LaunchAgents/eu.kolai.brew-cleanup.plist
+    dest: ~/Library/LaunchAgents/de.fkarg.brew-cleanup.plist
     mode: '0644'

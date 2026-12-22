@@ -622,10 +622,10 @@ cmd_state() {
 		echo "running:   no"
 	fi
 	if [ "$(uname -s)" = Darwin ]; then
-		if launchctl print "gui/$(id -u)/eu.kolai.agent-sync" >/dev/null 2>&1; then
-			echo "schedule:  launchd eu.kolai.agent-sync loaded"
+		if launchctl print "gui/$(id -u)/de.fkarg.agent-sync" >/dev/null 2>&1; then
+			echo "schedule:  launchd de.fkarg.agent-sync loaded"
 		else
-			echo "schedule:  launchd eu.kolai.agent-sync NOT loaded"
+			echo "schedule:  launchd de.fkarg.agent-sync NOT loaded"
 		fi
 	else
 		line="$(systemctl --user list-timers agent-sync.timer --no-legend 2>/dev/null | head -1)"

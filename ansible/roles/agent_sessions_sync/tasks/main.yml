@@ -35,7 +35,7 @@
 - name: Install agent-sync LaunchAgent (macOS)
   template:
     src: agent-sync.plist.j2
-    dest: ~/Library/LaunchAgents/eu.kolai.agent-sync.plist
+    dest: ~/Library/LaunchAgents/de.fkarg.agent-sync.plist
     mode: '0644'
   when: ansible_facts['system'] == 'Darwin'
   register: _agent_sync_plist
@@ -44,8 +44,8 @@
 # take effect before the next login.
 - name: Reload agent-sync LaunchAgent (macOS)
   shell: |
-    launchctl bootout gui/$(id -u)/eu.kolai.agent-sync 2>/dev/null || true
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/eu.kolai.agent-sync.plist
+    launchctl bootout gui/$(id -u)/de.fkarg.agent-sync 2>/dev/null || true
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.fkarg.agent-sync.plist
   when:
     - ansible_facts['system'] == 'Darwin'
     - _agent_sync_plist is changed
