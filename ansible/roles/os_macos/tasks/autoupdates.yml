@@ -11,8 +11,6 @@
   loop:
     - { domain: com.amethyst.Amethyst,        key: SUEnableAutomaticChecks }
     - { domain: com.amethyst.Amethyst,        key: SUAutomaticallyUpdate }
-    - { domain: org.hammerspoon.Hammerspoon,  key: SUEnableAutomaticChecks }
-    - { domain: org.hammerspoon.Hammerspoon,  key: SUAutomaticallyUpdate }
     - { domain: com.knollsoft.Rectangle,      key: SUEnableAutomaticChecks }
     - { domain: com.knollsoft.Rectangle,      key: SUAutomaticallyUpdate }
     - { domain: eu.exelban.Stats,             key: SUEnableAutomaticChecks }
