@@ -1,0 +1,70 @@
+---
+# Skim PDF viewer preferences and default PDF handler.
+
+- name: Configure Skim auto-reload on file change
+  community.general.osx_defaults:
+    domain: net.sourceforge.skim-app.skim
+    key: "{{ item }}"
+    type: bool
+    value: true
+    state: present
+  loop:
+    - SKAutoCheckFileUpdate
+    - SKAutoReloadFileUpdate
+
+- name: Check Skim NSUserKeyEquivalents
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import plistlib, subprocess
+        p = subprocess.run(["defaults", "export", "net.sourceforge.skim-app.skim", "-"], capture_output=True)
+        d = plistlib.loads(p.stdout) if p.returncode == 0 and p.stdout else {}
+        ke = d.get("NSUserKeyEquivalents", {})
+        ok = (ke.get("Previous") == "\uF702" and ke.get("Next") == "\uF703")
+        print("ok" if ok else "changed")
+  register: _skim_keys
+  changed_when: false
+  check_mode: false
+
+- name: Bind Left/Right arrows to Previous/Next page in Skim
+  command:
+    argv:
+      - defaults
+      - write
+      - net.sourceforge.skim-app.skim
+      - NSUserKeyEquivalents
+      - -dict-add
+      - "{{ item.menu }}"
+      - "{{ item.key }}"
+  loop:
+    - { menu: Previous, key: "\uF702" }
+    - { menu: Next,     key: "\uF703" }
+  when: _skim_keys.stdout | trim != 'ok'
+
+- name: Check if Skim.app is installed
+  stat:
+    path: /Applications/Skim.app
+  register: _skim_app
+
+- name: Check current default PDF handler
+  command: >
+    swift -e 'import AppKit; import UniformTypeIdentifiers;
+    print(NSWorkspace.shared.urlForApplication(toOpen: .pdf)?.path ?? "")'
+  register: _pdf_handler
+  changed_when: false
+  check_mode: false
+  when: _skim_app.stat.exists
+
+- name: Set Skim as default PDF viewer
+  command: >
+    swift -e 'import Foundation; import AppKit; import UniformTypeIdentifiers;
+    let sem = DispatchSemaphore(value: 0);
+    var err: Error?;
+    NSWorkspace.shared.setDefaultApplication(at: URL(fileURLWithPath: "/Applications/Skim.app"), toOpen: .pdf) { e in err = e; sem.signal() };
+    sem.wait();
+    if let err = err { fputs("\(err)\n", stderr); exit(1) }'
+  when:
+    - _skim_app.stat.exists
+    - _pdf_handler.stdout | trim != '/Applications/Skim.app'

@@ -18,6 +18,13 @@
   when: ansible_facts['system'] == 'Darwin'
   tags: [autoupdates]
 
+- include_tasks:
+    file: skim.yml
+    apply:
+      tags: [skim]
+  when: ansible_facts['system'] == 'Darwin'
+  tags: [skim]
+
 - include_tasks: cleanup.yml
   when: ansible_facts['system'] == 'Darwin'
   tags: [brew_cleanup]

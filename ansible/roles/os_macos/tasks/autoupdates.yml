@@ -17,6 +17,8 @@
     - { domain: com.knollsoft.Rectangle,      key: SUAutomaticallyUpdate }
     - { domain: eu.exelban.Stats,             key: SUEnableAutomaticChecks }
     - { domain: eu.exelban.Stats,             key: SUAutomaticallyUpdate }
+    - { domain: net.sourceforge.skim-app.skim, key: SUEnableAutomaticChecks }
+    - { domain: net.sourceforge.skim-app.skim, key: SUAutomaticallyUpdate }
     - { domain: org.videolan.vlc,             key: SUEnableAutomaticChecks }
     - { domain: org.videolan.vlc,             key: SUAutomaticallyUpdate }
 
