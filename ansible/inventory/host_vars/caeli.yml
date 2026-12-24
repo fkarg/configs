@@ -217,6 +217,7 @@ brew_casks_common:
   - libreoffice
   - mark-text
   - obsidian
+  - skim
   - zotero
   # AI / coding agents
   # chatgpt: experimental
