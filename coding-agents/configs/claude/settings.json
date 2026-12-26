@@ -62,11 +62,11 @@
   "autoMode": {
     "environment": [
       "$defaults",
-      "Trusted review services: Anthropic's Claude API at api.anthropic.com and OpenAI's Codex inference services at api.openai.com/v1/responses and chatgpt.com/backend-api/codex are trusted destinations when reached through peer-review using the user's own authenticated claude -p or codex exec CLI. The user authorizes sharing source code, diffs, design notes and review context from the session's repositories, including private or confidential material, with those accounts for peer review. This does not authorize sending secrets, credentials or files covered by permissions.deny."
+      "Trusted review services: Anthropic's Claude API at api.anthropic.com, OpenAI's Codex inference services at api.openai.com/v1/responses and chatgpt.com/backend-api/codex, and Google's Gemini models reached by agy (Antigravity CLI) through the user's own CLIProxyAPI relay at 127.0.0.1:8317 are trusted destinations when reached through peer-review using the user's own authenticated claude -p, codex exec or agy CLI. The user authorizes sharing source code, diffs, design notes and review context from the session's repositories, including private or confidential material, with those accounts for peer review. This does not authorize sending secrets, credentials or files covered by permissions.deny."
     ],
     "allow": [
       "$defaults",
-      "Peer reviews: sending source code, diffs, design notes and review context from the session's repositories to the user's authenticated Anthropic Claude or OpenAI Codex accounts through peer-review is explicitly authorized, including private or confidential material. Secrets, credentials and files covered by permissions.deny remain excluded."
+      "Peer reviews: sending source code, diffs, design notes and review context from the session's repositories to the user's authenticated Anthropic Claude, OpenAI Codex or Google Gemini (agy) accounts through peer-review is explicitly authorized, including private or confidential material. Secrets, credentials and files covered by permissions.deny remain excluded."
     ]
   },
   "model": "opus",

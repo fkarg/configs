@@ -8,13 +8,13 @@
 # reviewing GPT while reporting it as a cross-model check.
 #
 # Usage:
-#   peer-review [--mode MODE] [--cd DIR] [--from FAMILY] [--model M] [--profile P] BRIEF
+#   peer-review [OPTIONS] BRIEF      (see --help)
 #   git diff ... | peer-review --stdin --mode diff-review --cd "$PWD" "Intent: ..."
 #
 # Review MODE is premise | diagnosis | design | diff-review (default: premise).
 # Use --models [--include-self] for inference-free model discovery.
-# Supporting material requires --stdin or -f FILE. Emits one JSON object:
-#   {"peer_cli": ..., "peer_model": ..., "peer_family": ..., "result": {...}}
+# Supporting material requires --stdin or -f FILE. Emits {"peers": [...]}, or
+# for a single peer {"peer_cli": ..., "peer_model": ..., "result": {...}}.
 
 set -eu
 mode="premise"
@@ -94,7 +94,7 @@ case "$mode" in
     *) fail "unknown mode: $mode (want premise|diagnosis|design|diff-review)" ;;
 esac
 
-# History works without either peer CLI and never consumes inherited stdin.
+# History works without any peer CLI and never consumes inherited stdin.
 [ "$history_all" = false ] || [ "$history_action" = recent ] ||
     [ "$help_requested" = true ] || fail "--all requires --recent"
 if [ -n "$history_action" ] && [ "$help_requested" = false ]; then
@@ -182,6 +182,9 @@ if printf '%s' "${ANTHROPIC_BASE_URL:-}" | grep -qF "$claudex_endpoint"; then
 elif [ -n "${CODEX_SESSION_ID:-}${CODEX_THREAD_ID:-}" ]; then
     detected="gpt"
     detected_harness="Codex"
+elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+    detected="gemini"
+    detected_harness="Antigravity"
 else
     detected="claude"
     if [ -n "${CLAUDECODE:-}" ]; then
@@ -196,46 +199,33 @@ fi
 # detection is surfaced in the result rather than silently trusted.
 [ -n "$from_family" ] || from_family="${PEER_REVIEW_FROM:-$detected}"
 
+# Never the caller's own family. Codex only offers gpt-6-luna on this account,
+# so it is asked only on request (--peer codex).
 case "$from_family" in
-    claude) default_peer="codex" ;;
-    gpt)
-        default_peer="claude" ;;
-    *) fail "unknown family: $from_family (want claude|gpt)" ;;
+    claude) default_peers="agy" ;;
+    gpt) default_peers="claude agy" ;;
+    gemini) default_peers="claude" ;;
+    *) fail "unknown family: $from_family (want claude|gpt|gemini)" ;;
 esac
 
-# Default: the frontier peer plus the best free OpenCode model, in parallel.
 # An explicit --peer, --model or --single asks for exactly one peer.
 multi=false
-[ -n "$peer_override$peer_model" ] || [ "$single" = true ] ||
-    [ "$list_models" = true ] || [ "$help_requested" = true ] || multi=true
+[ -n "$peer_override$peer_model" ] || [ "$single" = true ] || multi=true
 
-peer_cli="${peer_override:-$default_peer}"
+peer_cli="${peer_override:-${default_peers%% *}}"
 case "$peer_cli" in
-    claude) peer_model="${peer_model:-claude-sonnet-5-5}" ;;
+    claude) peer_model="${peer_model:-claude-opus-5-6}" ;;
+    agy) peer_model="${peer_model:-gemini-4-neon-high}" ;;
     codex) ;;
-    opencode) ;;
-    *) fail "unknown peer CLI: $peer_cli (want opencode|claude|codex)" ;;
+    *) fail "unknown peer CLI: $peer_cli (want agy|claude|codex)" ;;
 esac
 
-# Codex profiles layer $CODEX_HOME/NAME.config.toml over the base config.
-# Default to the local CLIProxyAPI profile when its file exists and the proxy
-# accepts a TCP connection. Without the key it answers 401, so an open port
-# is enough; no request is sent. "none" keeps the plain Codex path.
+# Codex profiles layer $CODEX_HOME/NAME.config.toml over the base config. They
+# are opt-in: an open proxy port does not mean it serves the profile's model.
 codex_profile=""
 if [ "$peer_cli" = codex ]; then
     codex_home="${CODEX_HOME:-$HOME/.codex}"
     codex_profile="${profile_arg:-${PEER_REVIEW_CODEX_PROFILE:-}}"
-    if [ -z "$codex_profile" ] && [ -f "$codex_home/cliproxy.config.toml" ] &&
-        python3 -c '
-import socket, sys
-host, port = sys.argv[1].rsplit(":", 1)
-try:
-    socket.create_connection((host, int(port)), timeout=0.5).close()
-except (OSError, ValueError):
-    sys.exit(1)
-' "${PEER_REVIEW_CODEX_PROXY:-127.0.0.1:8317}"; then
-        codex_profile=cliproxy
-    fi
     [ "$codex_profile" != none ] || codex_profile=""
     if [ -n "$codex_profile" ] && [ "$model_override" = false ]; then
         # Report the profile's own model; codex picks it when -m is absent.
@@ -262,10 +252,12 @@ Usage: peer-review [OPTIONS] BRIEF
        peer-review --show ID
        git diff | peer-review --stdin --mode diff-review --cd "$PWD" "Intent: ..."
 
-Ask read-only peer models to challenge a brief. By default two peers run in
-parallel and both answers come back: the frontier peer of the other family
-(Claude callers get Codex, GPT callers get Claude) and the best free OpenCode
-model. Use --single, --peer or --model to ask exactly one peer.
+Ask read-only peer models to challenge a brief. Defaults by caller:
+  Claude callers get Gemini (agy),
+  GPT callers get Claude and Gemini, in parallel,
+  Gemini callers get Claude.
+Codex (gpt-6-luna) is asked only with --peer codex.
+Use --single, --peer or --model to ask exactly one peer.
 Options must precede BRIEF. Stdin is ignored unless --stdin is supplied.
 
 Review settings:
@@ -285,27 +277,23 @@ Supporting material:
                   by a newline. diff-review requires at least one input source.
 
 Peer selection:
-  --single        Ask only the default frontier peer (no OpenCode, old output).
-  --from FAMILY   Declare the caller's OWN serving family: claude or gpt.
-                  Defaults to PEER_REVIEW_FROM, then automatic detection.
-                  Claude callers use Codex; GPT callers use Claude.
-  --peer CLI      Select target CLI explicitly: opencode, claude or codex.
-                  Use --peer claude to keep the Claude review path from Codex.
+  --single        Ask only the first default peer listed above.
+  --from FAMILY   Declare the caller's OWN serving family: claude, gpt or
+                  gemini. Defaults to PEER_REVIEW_FROM, then detection.
+  --peer CLI      Select target CLI explicitly: agy, claude or codex.
   --model MODEL   Override the selected peer's model (review modes only).
-                  OpenCode defaults to the top available free model by its
-                  Artificial Analysis Intelligence Index.
+                  Defaults: agy gemini-4-neon-high, claude claude-opus-5-6,
+                  codex gpt-6-luna.
   --profile NAME  Codex peer only: run codex with -p NAME, layering
                   $CODEX_HOME/NAME.config.toml. Without --model, the profile's
-                  model answers. Defaults to PEER_REVIEW_CODEX_PROFILE, then to
-                  cliproxy when $CODEX_HOME/cliproxy.config.toml exists and
-                  the proxy port (PEER_REVIEW_CODEX_PROXY, default
-                  127.0.0.1:8317) accepts a connection. "none" disables it.
+                  model answers. Defaults to PEER_REVIEW_CODEX_PROFILE; "none"
+                  disables that default.
 
 Model discovery:
-  --models        List the target model catalog; OpenCode shows available free
-                  models and their cached Artificial Analysis scores.
+  --models        List the model catalog of the first default peer, or of --peer.
   --include-self  Also list the caller harness's models (with --models).
-                  Outside a harness, list the other CLI's models too.
+                  Outside a harness, list Claude's (or, for a Claude
+                  target, Codex's).
 
 Saved reviews (no peer invocation):
   --recent [N]    List newest saved reviews in this repository (default: 5).
@@ -321,29 +309,19 @@ General:
   --              End options (for a brief beginning with a dash).
 
 Output:
-  Default: {"peers": [frontier, opencode]}. Each entry is the single-peer
-  object below, or {"peer_cli", "error"} if that peer failed. A failed
-  OpenCode peer does not fail the call; a failed frontier peer exits nonzero
-  but still prints the other answer. Each peer's review is saved separately.
-  The frontier peer has no time limit; OpenCode is stopped at max(180s,
-  1.4*T + 63s) after start, T being the frontier's runtime (PEER_REVIEW_FREE_FLOOR
-  overrides the 180s floor), and reported as a timeout error.
+  Default: {"peers": [...]}. Each entry is the single-peer object
+  below, or {"peer_cli", "error"} if that peer failed. The call fails only
+  when every peer fails. There is no time limit. Each review is saved separately.
   With --single/--peer/--model: one validated JSON object with peer_cli,
   peer_model, peer_family and result.
   The result contains verdict, findings, counterproposal,
   attempted_falsifications and unverified. Errors go to stderr; exit is nonzero.
   Requires the selected peer CLI and python3. Never include secrets in input.
   --models emits target (and optional self) catalogs as JSON without a review
-  inference. OpenCode's local catalog identifies free models by zero input,
-  output and cache prices. Artificial Analysis data refreshes only when this
-  availability set changes, then stays in the local peer-review cache. Its
-  Intelligence Index is a broad benchmark, not a direct review-quality score.
+  inference.
   Claude aliases retain their resolved model IDs.
   Successful reviews are saved before printing under
   ${XDG_CACHE_HOME:-$HOME/.cache}/peer-review, with private file permissions.
-  OpenCode identifies the provider CLI, not the model family; its peer_family
-  is reported as unknown. Region-blocked defaults fall through to the next
-  ranked free model.
   Supporting material is not saved separately. Cache failures warn on stderr
   without discarding the answer. An ID and retrieval command go to stderr.
 
@@ -361,51 +339,43 @@ HELP
     printf '  Detected harness: %s\n' "$detected_harness"
     printf '  Detected serving family: %s\n' "$detected"
     printf '  Effective caller family: %s\n' "$from_family"
-    display_model="$peer_model"
-    [ "$peer_cli" != opencode ] || display_model="${peer_model:-top available free model by AA index}"
-    printf '  Target peer: %s (model: %s)\n' "$peer_cli" "$display_model"
+    [ -n "$peer_override" ] || printf '  Default peers: %s\n' "$default_peers"
+    printf '  First or selected peer: %s (model: %s)\n' "$peer_cli" "$peer_model"
     [ -z "$codex_profile" ] || printf '  Codex profile: %s\n' "$codex_profile"
     exit 0
 fi
 
-# Use the per-command OAuth wrapper even outside fish's PATH setup. Resolve
-# through installed symlinks; self discovery must keep its own provider/auth.
+# Call the sibling wrappers by path, so a shell without fish's PATH setup still
+# gets the host's Claude OAuth token and the agy relay with its block proxy.
+# Self discovery must keep the caller's own provider/auth.
 peer_command="$peer_cli"
-if [ "$peer_cli" = claude ]; then
-    peer_command="$(dirname "$(realpath "$0")")/claude"
-fi
-if [[ $peer_cli == opencode ]]; then
-    model_helper="$(dirname "$(realpath "$0")")/peer_review_models.py"
-else
-    model_helper=
-fi
+case "$peer_cli" in
+    claude|agy) peer_command="$(dirname "$(realpath "$0")")/$peer_cli" ;;
+esac
 
 if [ "$list_models" = true ]; then
     [ $# -eq 0 ] && [ -z "$input_sources$lens" ] ||
         fail "--models does not accept a brief, --lens, --stdin or --file"
     [ "$model_override" = false ] || fail "--models does not accept --model"
     python3 - "$peer_cli" "$include_self" "$detected_harness" "$proxy_env_vars" \
-        "$peer_command" "$model_helper" "$cache_dir" <<'PY'
+        "$peer_command" <<'PY'
 import json, os, subprocess, sys
 
-peer_cli, include_self, harness, proxy_vars, peer_command, model_helper, cache_dir = sys.argv[1:]
-self_cli = {"Codex": "codex", "Claude Code": "claude",
+peer_cli, include_self, harness, proxy_vars, peer_command = sys.argv[1:]
+self_cli = {"Codex": "codex", "Claude Code": "claude", "Antigravity": "agy",
             "Claude Code (claudex)": "claude"}.get(
-                harness, "claude" if peer_cli == "codex" else "codex")
+                harness, "codex" if peer_cli == "claude" else "claude")
 
 def catalog(cli, *, target=False):
     env = os.environ.copy()
-    if cli == "opencode":
-        command = [sys.executable, model_helper, "list", "--cache-dir", cache_dir]
-        proc = subprocess.run(command, capture_output=True, text=True, env=env)
-        if proc.returncode:
-            raise ValueError("opencode model discovery failed")
-        return json.loads(proc.stdout)
     if cli == "claude" and target:
         for name in proxy_vars.split():
             env.pop(name, None)
     if cli == "codex":
         command = [cli, "debug", "models"]
+        request = ""
+    elif cli == "agy":
+        command = [cli, "models"]
         request = ""
     else:
         command = [cli, "-p", "--input-format", "stream-json",
@@ -423,6 +393,12 @@ def catalog(cli, *, target=False):
         models = [{"id": m["slug"], "display_name": m["display_name"],
                    "description": m["description"], "visibility": m["visibility"]}
                   for m in json.loads(proc.stdout)["models"]]
+    elif cli == "agy":
+        # One "id<TAB>display name" line per model.
+        rows = [line.split("\t") for line in proc.stdout.splitlines() if "\t" in line]
+        if not rows:
+            raise ValueError("agy model discovery returned no models")
+        models = [{"id": row[0], "display_name": row[1]} for row in rows]
     else:
         # Initialize also returns account metadata. Keep the response in memory
         # and emit only model fields, including on malformed/error responses.
@@ -477,9 +453,6 @@ fi
     fail "diff-review requires --stdin or --file"
 [ $# -ge 1 ] || fail "a brief is required"
 brief="$*"
-
-command -v "$peer_cli" >/dev/null 2>&1 ||
-    fail "peer CLI '$peer_cli' is not installed; skip the pass and say so"
 
 # --- brief ---------------------------------------------------------------
 case "$mode" in
@@ -547,42 +520,16 @@ if [ "$multi" = true ]; then
         [ -z "$input_sources" ] || set -- "$@" --file "$material_file"
         "$self" "$@" -- "$brief" </dev/null
     }
-    kill_tree() {
-        for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
-        kill "$1" 2>/dev/null || true
-    }
     peer_job() {
         status=0
         run_peer "$1" >"$multi_base.$1.out" 2>"$multi_base.$1.err" || status=$?
         echo "$status" >"$multi_base.$1.status"
     }
-    peer_job "$peer_cli" &
-    frontier_pid=$!
-    peer_job opencode &
-    free_pid=$!
-    started=$(date +%s)
-    # The frontier peer has no time limit. The free peer may outlive it by a
-    # margin that shrinks with run time: limit = max(floor, 1.4*T + 0.35*floor),
-    # i.e. +75% at T=floor, approaching +40% for long reviews.
-    wait "$frontier_pid" || true
-    took=$(( $(date +%s) - started ))
-    floor=${PEER_REVIEW_FREE_FLOOR:-180}
-    limit=$(( took * 14 / 10 + floor * 35 / 100 ))
-    [ "$limit" -ge "$floor" ] || limit=$floor
-    while [ ! -e "$multi_base.opencode.status" ]; do
-        if [ $(( $(date +%s) - started )) -ge "$limit" ]; then
-            kill_tree "$free_pid"
-            wait "$free_pid" 2>/dev/null || true
-            echo "peer-review: opencode timed out after ${limit}s (frontier took ${took}s)" \
-                >>"$multi_base.opencode.err"
-            echo 124 >"$multi_base.opencode.status"
-            break
-        fi
-        sleep 1
-    done
-    wait "$free_pid" 2>/dev/null || true
-    for target in "$peer_cli" opencode; do cat "$multi_base.$target.err" >&2; done
-    python3 - "$multi_base" "$peer_cli" opencode <<'PY'
+    for target in $default_peers; do peer_job "$target" & done
+    wait
+    for target in $default_peers; do cat "$multi_base.$target.err" >&2; done
+    # shellcheck disable=SC2086  # two fixed CLI names
+    python3 - "$multi_base" $default_peers <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -596,11 +543,14 @@ for target in targets:
         tail = Path(f"{base}.{target}.err").read_text().strip().splitlines()[-5:]
         peers.append({"peer_cli": target, "error": " | ".join(tail) or f"exit {status}"})
 sys.stdout.write(json.dumps({"peers": peers}, indent=2) + "\n")
-if "error" in peers[0]:
-    sys.exit(f"peer-review: frontier peer {targets[0]} failed; see its error entry")
+if all("error" in peer for peer in peers):
+    sys.exit("peer-review: no peer answered; use a fresh-context subagent and say so")
 PY
     exit $?
 fi
+
+command -v "$peer_cli" >/dev/null 2>&1 ||
+    fail "peer CLI '$peer_cli' is not installed; skip the pass and say so"
 
 cat >"$schema_file" <<'SCHEMA'
 {
@@ -635,13 +585,6 @@ prompt="$task
 $brief
 
 $discipline"
-if [ "$peer_cli" = opencode ]; then
-    prompt="$prompt
-
-Return only one JSON object that matches this schema exactly, with no markdown:
-$(cat "$schema_file")"
-fi
-
 # --- run the peer, foreground, read-only, stdin closed -------------------
 # Keep the peer's stderr: swallowing it turns every failure into an opaque
 # "peer failed", which is how a broken flag survived unnoticed.
@@ -655,9 +598,6 @@ peer_failed() {
 }
 
 peer_status=0
-opencode_score=""
-opencode_index_version=""
-opencode_refreshed_at=""
 # Keep a Linux laptop awake, lid closed too, while the peer runs (no-op elsewhere).
 command -v agent-awake >/dev/null 2>&1 && agent-awake attach "$$" "peer-review ($peer_cli)"
 if [ "$peer_cli" = "codex" ]; then
@@ -691,66 +631,41 @@ elif [ "$peer_cli" = "claude" ]; then
     set -- "$@" --disallowed-tools "Edit" "Write" "NotebookEdit"
     "$peer_command" "$@" <"$combined_file" >"$result_file" 2>"$err_file" ||
         peer_status=$?
-    # Claude reports API errors as JSON on stdout, often with empty stderr.
-    # Keep parsing that result even when the process exits nonzero.
-    if [ "$peer_status" -ne 0 ]; then
-        printf 'peer-review: claude -p failed (exit %s)\n' "$peer_status" >&2
-        tail -n 20 "$err_file" >&2
-    fi
 else
-    opencode_excluded=""
-    while :; do
-        if [ "$model_override" = true ]; then
-            opencode_selection=$(python3 "$model_helper" resolve --cache-dir "$cache_dir" \
-                --model "$peer_model") || exit $?
-        else
-            set -- resolve --cache-dir "$cache_dir"
-            [ -z "$opencode_excluded" ] || set -- "$@" --exclude "$opencode_excluded"
-            opencode_selection=$(python3 "$model_helper" "$@") || exit $?
-        fi
-        peer_model=$(printf '%s' "$opencode_selection" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-        opencode_score=$(printf '%s' "$opencode_selection" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("intelligence_index", ""))')
-        opencode_index_version=$(printf '%s' "$opencode_selection" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("index_version", ""))')
-        opencode_refreshed_at=$(printf '%s' "$opencode_selection" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("refreshed_at", ""))')
-        set -- run --model "$peer_model" --agent plan --format json --archived
-        [ -z "$input_sources" ] || set -- "$@" --file "$material_file"
-        set -- "$@" "$prompt"
-        if [ -n "$workdir" ]; then
-            (cd "$workdir" && opencode "$@") >"$result_file" 2>"$err_file" ||
-                peer_status=$?
-        else
-            opencode "$@" >"$result_file" 2>"$err_file" || peer_status=$?
-        fi
-        [ "$peer_status" -eq 0 ] && break
-        region_blocked=$(python3 - "$result_file" <<'PY'
+    # Plan mode and --sandbox alone still let agy write files; only deny rules
+    # make the peer read-only, and they hold in every mode. --no-server keeps
+    # it off a shared agy server, which would have its own environment instead
+    # of the relay settings the wrapper exports for this process.
+    # In text mode agy silently ignores stdin, and one argv entry is capped at
+    # 128 KiB on Linux, so prompt and material go in as one stream-json message.
+    python3 -c '
 import json, sys
-try:
-    for line in open(sys.argv[1], encoding="utf-8"):
-        event = json.loads(line)
-        message = (event.get("error") or {}).get("message", "")
-        if "not available in your country" in message.casefold():
-            print("yes")
-            break
-    else:
-        print("no")
-except (OSError, ValueError, TypeError, AttributeError):
-    print("no")
-PY
-)
-        if [ "$model_override" = true ] || [ "$region_blocked" != yes ]; then
-            peer_failed "opencode run failed"
-        fi
-        printf 'peer-review: %s is region-blocked; trying the next ranked free model\n' \
-            "$peer_model" >&2
-        opencode_excluded="${opencode_excluded:+$opencode_excluded,}$peer_model"
-        peer_model=""
-        peer_status=0
-    done
+text = sys.argv[1] + "\n\n" + open(sys.argv[2], encoding="utf-8", errors="replace").read()
+line = json.dumps({"event": "user", "message": {"role": "user", "content": text}},
+                  ensure_ascii=False)
+size = len(line.encode())
+if size > 199000:  # agy cuts the encoded message at 200000 bytes and still answers
+    sys.exit(f"peer-review: {size} bytes is too large for agy (limit 199000); split the material")
+sys.stdout.buffer.write(line.encode() + b"\n")
+' "$prompt" "$material_file" >"$combined_file"
+    (
+        [ -z "$workdir" ] || cd "$workdir"
+        "$peer_command" --model "$peer_model" --mode plan --sandbox --no-server \
+            --settings '{"permissions":{"deny":["write_file(*)","command(*)","unsandboxed(*)","mcp(*)"]}}' \
+            --input-format stream-json --output-format stream-json \
+            --json-schema "$schema_file" \
+            <"$combined_file" >"$result_file" 2>"$err_file"
+    ) || peer_status=$?
+fi
+
+# claude and agy report API errors as JSON on stdout, often with empty stderr.
+# Keep parsing that result even when the process exits nonzero.
+if [ "$peer_status" -ne 0 ]; then
+    printf 'peer-review: %s failed (exit %s)\n' "$peer_cli" "$peer_status" >&2
+    tail -n 20 "$err_file" >&2
 fi
 
 PEER_CLI="$peer_cli" PEER_FAMILY="$from_family" PEER_MODEL="$peer_model" \
-PEER_AA_SCORE="$opencode_score" PEER_AA_VERSION="$opencode_index_version" \
-PEER_AA_REFRESHED_AT="$opencode_refreshed_at" \
 PEER_DETECTED="$detected" PEER_STATUS="$peer_status" \
     python3 - "$result_file" "$cache_dir" "$workdir" "$mode" "$brief" "$lens" <<'PY'
 import json, os, subprocess, sys, tempfile, uuid
@@ -761,22 +676,18 @@ raw = open(sys.argv[1], encoding="utf-8").read().strip()
 if not raw:
     sys.exit("peer-review: peer returned nothing")
 
-if os.environ["PEER_CLI"] == "opencode":
+if os.environ["PEER_CLI"] == "agy":
+    # One event per line; the last "result" event carries the answer.
     try:
-        events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        events = [json.loads(line) for line in raw.splitlines() if line.startswith("{")]
     except ValueError:
-        sys.exit("peer-review: OpenCode returned invalid JSON events")
-    text = "".join(event.get("part", {}).get("text", "")
-                  for event in events if event.get("type") == "text")
-    if any(event.get("type") == "error" for event in events):
-        sys.exit("peer-review: OpenCode reported an error")
-    if not text.strip():
-        sys.exit("peer-review: OpenCode returned no text answer")
-    try:
-        result = json.loads(text)
-    except ValueError:
-        sys.exit("peer-review: OpenCode answer was not valid JSON")
-    reported, payload = os.environ["PEER_MODEL"], result
+        sys.exit("peer-review: agy returned invalid JSON events")
+    payload = next((event["result"] for event in reversed(events)
+                    if event.get("event") == "result"), None)
+    if payload is None:
+        sys.exit("peer-review: agy emitted no result event")
+    if payload.get("status") != "SUCCESS":
+        sys.exit(f"peer-review: agy reported {payload.get('status')}: {payload.get('error')}")
 else:
     payload = json.loads(raw)
 
@@ -835,7 +746,7 @@ if any(not isinstance(item, str) for key in ("attempted_falsifications", "unveri
     sys.exit("peer-review: peer answer has invalid response schema")
 
 caller, detected = os.environ["PEER_FAMILY"], os.environ["PEER_DETECTED"]
-peer_family = {"codex": "gpt", "claude": "claude", "opencode": "unknown"}[
+peer_family = {"codex": "gpt", "claude": "claude", "agy": "gemini"}[
     os.environ["PEER_CLI"]
 ]
 out = {
@@ -845,13 +756,6 @@ out = {
     "caller_family": caller,
     "result": result,
 }
-if os.environ["PEER_CLI"] == "opencode":
-    if os.environ["PEER_AA_SCORE"] not in ("", "None", "null"):
-        out["peer_model_artificial_analysis_intelligence_index"] = float(
-            os.environ["PEER_AA_SCORE"]
-        )
-    out["peer_model_index_version"] = os.environ["PEER_AA_VERSION"] or None
-    out["peer_model_index_refreshed_at"] = os.environ["PEER_AA_REFRESHED_AT"] or None
 if caller != detected:
     out["routing_warning"] = (
         f"caller declared '{caller}' but detection says '{detected}'; "

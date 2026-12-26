@@ -11,7 +11,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import unittest
@@ -70,23 +69,28 @@ printf '%s' '"modelUsage":{{"claude-fable-5":{{"costUSD":0.1}}}},'
 printf '%s' '"result":"{{}}","structured_output":{ANSWER}}}]'
 """
 
-OPENCODE_CATALOG = json.dumps({"data": [{
-    "id": "test-free", "name": "Test Free", "providerID": "opencode",
-    "type": "chat", "status": "active", "enabled": True,
-    "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}],
-}]})
-
-OPENCODE_STUB = f"""
-if [ "$1" = api ]; then
-    [ "$2 $3" = 'GET /api/model' ] || exit 93
-    printf 'api:%s\\n' "$*" >>"$RECORD_FILE"
-    printf '%s' '{OPENCODE_CATALOG}'
-elif [ "$1" = run ]; then
-    printf 'run:%s\\n' "$*" >>"$RECORD_FILE"
-    python3 -c 'import json,os; print(json.dumps({{"type":"text","part":{{"type":"text","text":os.environ["OPENCODE_ANSWER"]}}}}))'
-else
-    exit 94
-fi
+# Real agy ignores stdin unless it gets stream-json input, and answers with
+# NDJSON events whose last "result" event carries the envelope.
+AGY_STUB = f"""
+printf 'agy:%s\\n' "$@" >>"$RECORD_FILE"
+printf 'agy-cwd:%s\\n' "$(pwd -P)" >>"$RECORD_FILE"
+printf 'agy-relay:%s\\n' "${{CLOUD_CODE_URL:-unset}}" >>"$RECORD_FILE"
+case "$*" in
+    *"--input-format stream-json"*) ;;
+    *) printf 'stdin would be ignored\\n' >&2; exit 98 ;;
+esac
+python3 -c '
+import json, os, sys
+message = json.loads(sys.stdin.readline())
+assert message["event"] == "user" and message["message"]["role"] == "user"
+text = message["message"]["content"]
+open(os.environ["RECORD_FILE"], "a").write("prompt:" + text + "\\n")
+material = text.split("into unverified.", 1)[1].strip()
+open(os.environ["RECORD_FILE"] + ".agy-material", "w").write(material)
+open(os.environ["RECORD_FILE"], "a").write("material:" + material + "\\n")
+'
+printf '%s\\n' '{{"event":"init"}}'
+printf '%s\\n' '{{"event":"result","result":{{"status":"SUCCESS","response":"","structured_output":{ANSWER}}}}}'
 """
 
 CATALOG_CODEX_STUB = """
@@ -110,16 +114,6 @@ print(json.dumps({"type": "control_response", "response": {
                     "displayName": "Opus", "description": "Claude choice"}]
     }}}))'
 """
-
-FREE_CACHE = {
-    "schema": 1,
-    "availability": [{"id": "test-free", "name": "Test Free"}],
-    "model_ids": ["test-free"],
-    "refreshed_at": "2026-01-01T00:00:00+00:00",
-    "intelligence_index_version": 5,
-    "models": [{"id": "test-free", "display_name": "Test Free",
-                "intelligence_index": 10}],
-}
 
 RECORD_INPUT = 'printf "material:%s\\n" "$(cat)" >>"$RECORD_FILE"\n'
 
@@ -238,10 +232,10 @@ class PeerReviewTests(unittest.TestCase):
     def test_failed_reviews_and_model_discovery_are_not_cached(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = {"XDG_CACHE_HOME": tmp}
-            proc, _, _ = self.run_launcher(["brief"], env, codex_stub="exit 1\n")
+            proc, _, _ = self.run_launcher(["--peer", "codex", "brief"], env, codex_stub="exit 1\n")
             self.assertEqual(proc.returncode, 1)
             proc, _, _ = self.run_launcher(
-                ["--models"], env, codex_stub=CATALOG_CODEX_STUB,
+                ["--peer", "codex", "--models"], env, codex_stub=CATALOG_CODEX_STUB,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertFalse((Path(tmp) / "peer-review").exists())
@@ -264,7 +258,7 @@ class PeerReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = {"XDG_CACHE_HOME": tmp}
             proc, _, _ = self.run_launcher(
-                ["brief"], env, codex_stub=CODEX_STUB.replace(ANSWER, json.dumps(answer)),
+                ["--peer", "codex", "brief"], env, codex_stub=CODEX_STUB.replace(ANSWER, json.dumps(answer)),
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             recent, _, _ = self.run_launcher(["--recent"], env)
@@ -335,18 +329,18 @@ class PeerReviewTests(unittest.TestCase):
 
     def test_bare_call_ignores_open_inherited_stdin(self) -> None:
         """An open harness pipe used to hang in cat before launching a peer."""
-        for family in ("gpt", "claude"):
-            with self.subTest(family=family):
+        for family in ("claude", "agy", "codex"):
+            with self.subTest(peer=family):
                 proc, _, _ = self.run_launcher(
-                    ["--from", family, "brief"], {}, open_stdin=True,
+                    ["--peer", family, "brief"], {}, open_stdin=True,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_material_requires_explicit_input(self) -> None:
-        for family in ("gpt", "claude"):
+        for family in ("claude", "agy", "codex"):
             for explicit in (False, True):
-                with self.subTest(family=family, explicit=explicit):
-                    args = ["--from", family, "brief"]
+                with self.subTest(peer=family, explicit=explicit):
+                    args = ["--peer", family, "brief"]
                     if explicit:
                         args.insert(0, "--stdin")
                     proc, lines, _ = self.run_launcher(
@@ -361,11 +355,11 @@ class PeerReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "material with spaces.md"
             path.write_text("file-material-ä\nsecond-line")
-            for family in ("gpt", "claude"):
+            for family in ("claude", "agy", "codex"):
                 for flag in ("-f", "--file"):
-                    with self.subTest(family=family, flag=flag):
+                    with self.subTest(peer=family, flag=flag):
                         proc, lines, _ = self.run_launcher(
-                            ["--from", family, flag, str(path), "brief"], {},
+                            ["--peer", family, flag, str(path), "brief"], {},
                             open_stdin=True,
                             codex_stub=CODEX_STUB + RECORD_INPUT,
                             claude_stub=CLAUDE_STUB + RECORD_INPUT,
@@ -377,14 +371,14 @@ class PeerReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "material with spaces.md"
             path.write_text("file-material")
-            for family in ("gpt", "claude"):
+            for family in ("claude", "agy", "codex"):
                 for stdin_first in (False, True):
-                    with self.subTest(family=family, stdin_first=stdin_first):
+                    with self.subTest(peer=family, stdin_first=stdin_first):
                         inputs = ["--stdin", "-f", str(path)] if stdin_first else [
                             "-f", str(path), "--stdin",
                         ]
                         proc, lines, _ = self.run_launcher(
-                            ["--from", family, *inputs, "brief"], {},
+                            ["--peer", family, *inputs, "brief"], {},
                             input_text="stdin-material",
                             codex_stub=CODEX_STUB + RECORD_INPUT,
                             claude_stub=CLAUDE_STUB + RECORD_INPUT,
@@ -401,10 +395,10 @@ class PeerReviewTests(unittest.TestCase):
             second = Path(tmp) / "second\nmaterial.md"
             first.write_text("first-file")
             second.write_text("second-file")
-            for family in ("gpt", "claude"):
-                with self.subTest(family=family):
+            for family in ("claude", "agy", "codex"):
+                with self.subTest(peer=family):
                     proc, lines, _ = self.run_launcher(
-                        ["--from", family, "-f", str(first), "--stdin",
+                        ["--peer", family, "-f", str(first), "--stdin",
                          "--file", str(second), "brief"], {}, input_text="stdin-middle",
                         codex_stub=CODEX_STUB + RECORD_INPUT,
                         claude_stub=CLAUDE_STUB + RECORD_INPUT,
@@ -419,7 +413,8 @@ class PeerReviewTests(unittest.TestCase):
             first.write_text("first-file")
             second.write_text("second-file")
             proc, lines, _ = self.run_launcher(
-                ["-f", str(first), "-f", str(second), "brief"], {}, open_stdin=True,
+                ["--peer", "codex", "-f", str(first), "-f", str(second), "brief"],
+                {}, open_stdin=True,
                 codex_stub=CODEX_STUB + RECORD_INPUT,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -501,7 +496,7 @@ class PeerReviewTests(unittest.TestCase):
         proc, _, _ = self.run_launcher(
             ["--models", "--include-self"], {"CODEX_THREAD_ID": "test"},
             claude_stub=CATALOG_CLAUDE_STUB, codex_stub=CATALOG_CODEX_STUB,
-            opencode_stub=OPENCODE_STUB, open_stdin=True,
+            open_stdin=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         own = json.loads(proc.stdout)["self"]
@@ -519,20 +514,17 @@ class PeerReviewTests(unittest.TestCase):
         self.assertEqual(lines, ["cli=claude base=unset",
                                  "cli=claude base=http://127.0.0.1:8317"])
 
-    def test_codex_model_listing_reports_free_opencode_models_without_review(self) -> None:
-        proc, lines, _ = self.run_launcher(
-            ["--peer", "opencode", "--models"], {"CODEX_THREAD_ID": "test"},
-            opencode_stub=OPENCODE_STUB, open_stdin=True,
-        )
+    def test_agy_model_listing_parses_ids_and_names(self) -> None:
+        stub = """[ "$*" = models ] || exit 99
+printf 'Fetching available models...\\ngemini-x\\tGemini X\\n'
+"""
+        proc, _, _ = self.run_launcher(["--models"], {}, agy_stub=stub)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)["target"]
-        self.assertEqual(payload["cli"], "opencode")
-        self.assertEqual(payload["models"][0]["id"], "opencode/test-free")
-        self.assertTrue(payload["models"][0]["available_free"])
-        self.assertEqual(lines, ["api:api GET /api/model"])
+        self.assertEqual(json.loads(proc.stdout)["target"], {
+            "cli": "agy", "models": [{"id": "gemini-x", "display_name": "Gemini X"}]})
 
     def test_terminal_include_self_lists_both_harnesses(self) -> None:
-        for options, target, own in (([], "codex", "claude"),
+        for options, target, own in ((["--peer", "codex"], "codex", "claude"),
                                      (["--from", "gpt"], "claude", "codex")):
             with self.subTest(options=options):
                 proc, _, _ = self.run_launcher(
@@ -598,7 +590,7 @@ class PeerReviewTests(unittest.TestCase):
     def run_launcher(
         self, args: list[str], env_overrides: dict[str, str],
         *, claude_stub: str = CLAUDE_STUB, codex_stub: str = CODEX_STUB,
-        opencode_stub: str | None = None, opencode_aa_cache: dict | None = None,
+        agy_stub: str = AGY_STUB,
         input_text: str | None = None, open_stdin: bool = False,
         claude_wrapper_on_path: bool = False, multi: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
@@ -610,8 +602,7 @@ class PeerReviewTests(unittest.TestCase):
 
             write_executable(bin_dir / "codex", codex_stub)
             write_executable(bin_dir / "claude", claude_stub)
-            if opencode_stub is not None:
-                write_executable(bin_dir / "opencode", opencode_stub)
+            write_executable(bin_dir / "agy", agy_stub)
 
             # Prepend the stubs to the real PATH: this host is NixOS, so
             # /usr/bin carries no coreutils and a synthetic PATH loses grep.
@@ -619,13 +610,10 @@ class PeerReviewTests(unittest.TestCase):
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
                 "HOME": str(tmpdir),
                 "RECORD_FILE": str(record),
-                "OPENCODE_ANSWER": ANSWER,
             }
-            if opencode_aa_cache is not None:
-                cache_path = tmpdir / ".cache" / "peer-review" / "catalog" / "free-models.json"
-                cache_path.parent.mkdir(parents=True)
-                cache_path.write_text(json.dumps(opencode_aa_cache))
             env.update(env_overrides)
+            if "PATH_PREFIX" in env:
+                env["PATH"] = f'{env.pop("PATH_PREFIX")}:{env["PATH"]}'
             if claude_wrapper_on_path:
                 wrapper_dir = tmpdir / "claude-wrapper"
                 wrapper_dir.mkdir()
@@ -655,12 +643,84 @@ class PeerReviewTests(unittest.TestCase):
             )
             return proc, lines, tmpdir
 
-    def test_plain_claude_session_routes_to_codex(self) -> None:
-        proc, lines, _ = self.run_launcher(["brief"], {})
+    def test_default_asks_other_families_but_never_codex(self) -> None:
+        for env, expected in (
+            ({}, ["agy"]),
+            ({"CODEX_THREAD_ID": "abc"}, ["claude", "agy"]),
+            ({"ANTHROPIC_BASE_URL": "http://127.0.0.1:8317"}, ["claude", "agy"]),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "abc"}, ["claude"]),
+        ):
+            with self.subTest(env=env):
+                proc, _, _ = self.run_launcher(["brief"], env, multi=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                peers = json.loads(proc.stdout)["peers"]
+                self.assertEqual([p["peer_cli"] for p in peers], expected)
+                self.assertTrue(all(p["result"]["verdict"] == "challenges" for p in peers))
+                self.assertNotIn(peers[0]["caller_family"],
+                                 [p["peer_family"] for p in peers])
+
+    def test_agy_peer_is_read_only_and_reads_material_from_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as workdir:
+            proc, lines, _ = self.run_launcher(
+                ["--peer", "agy", "--stdin", "--cd", workdir, "brief"], {},
+                input_text="the diff")
+            self.assertIn(f"agy-cwd:{os.path.realpath(workdir)}", lines)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
-        self.assertEqual(payload["peer_cli"], "codex")
-        self.assertEqual(payload["peer_family"], "gpt")
+        self.assertEqual(payload["peer_model"], "gemini-4-neon-high")
+        self.assertEqual(payload["peer_family"], "gemini")
+        self.assertEqual(lines[lines.index("agy:--mode") + 1], "agy:plan")
+        for flag in ("agy:--sandbox", "agy:--no-server"):
+            self.assertIn(flag, lines)
+        self.assertNotIn("agy:--dangerously-skip-permissions", lines)
+        # Plan mode and the sandbox did not stop a real agy from writing.
+        settings = json.loads(lines[lines.index("agy:--settings") + 1].removeprefix("agy:"))
+        for rule in ("write_file(*)", "command(*)"):
+            self.assertIn(rule, settings["permissions"]["deny"])
+        self.assertIn("material:the diff", lines)
+
+    def test_agy_peer_uses_the_relay_wrapper_without_shell_path_setup(self) -> None:
+        """Only the native agy is on PATH; the call must still hit the relay."""
+        with tempfile.TemporaryDirectory() as config, \
+                tempfile.TemporaryDirectory() as tools:
+            token = Path(config, "cliproxyapi", "agy-relay-token")
+            token.parent.mkdir()
+            token.write_text("fixture-relay-token\n")
+            write_executable(Path(tools, "nc"), "exit 0\n")
+            proc, lines, _ = self.run_launcher(
+                ["--peer", "agy", "brief"],
+                {"XDG_CONFIG_HOME": config, "PATH_PREFIX": tools})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(any(line.startswith("agy-relay:http://127.0.0.1:8317/agy/")
+                            for line in lines), lines)
+        self.assertNotIn("fixture-relay-token", proc.stdout + proc.stderr)
+
+    def test_agy_refuses_material_it_would_truncate(self) -> None:
+        proc, lines, _ = self.run_launcher(
+            # Under the limit as text, over it once newlines are escaped.
+            ["--peer", "agy", "--stdin", "brief"], {}, input_text="x\n" * 70_000)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("too large for agy", proc.stderr)
+        self.assertEqual(lines, [])
+
+    def test_agy_malformed_output_fails_without_a_traceback(self) -> None:
+        proc, _, _ = self.run_launcher(
+            ["--peer", "agy", "brief"], {}, agy_stub="printf '{cut off'\n")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("invalid JSON", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_agy_structured_error_is_surfaced(self) -> None:
+        event = json.dumps({"event": "result",
+                            "result": {"status": "ERROR", "error": "quota gone"}})
+        for status in (0, 1):
+            with self.subTest(status=status):
+                proc, _, _ = self.run_launcher(
+                    ["--peer", "agy", "brief"], {},
+                    agy_stub=f"printf '%s' '{event}'\nexit {status}\n")
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("quota gone", proc.stderr)
 
     def test_claudex_session_routes_to_claude_not_codex(self) -> None:
         """The regression this script exists to prevent: GPT reviewing GPT."""
@@ -719,155 +779,45 @@ printf 'auth=%s\\n' "$auth" >>"$RECORD_FILE"
         self.assertEqual(lines, ["cli=claude base=unset", "auth=host",
                                  "cli=claude base=http://127.0.0.1:8317", "auth=caller"])
 
-    def test_codex_session_routes_to_opencode_free_model(self) -> None:
-        """--peer opencode asks one free OpenCode model, as an explicit route."""
-        proc, lines, _ = self.run_launcher(
-            ["--peer", "opencode", "--model", "opencode/test-free", "brief"],
-            {"CODEX_THREAD_ID": "abc123"},
-            opencode_stub=OPENCODE_STUB,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["peer_cli"], "opencode")
-        self.assertEqual(payload["peer_family"], "unknown")
-        self.assertEqual(payload["peer_model"], "opencode/test-free")
-        self.assertIn("--agent plan", "\n".join(lines))
-        self.assertIn("--format json", "\n".join(lines))
-
-    def test_region_blocked_default_tries_the_next_ranked_model(self) -> None:
-        catalog = {"data": [
-            {"id": "first-free", "name": "First Free", "providerID": "opencode",
-             "type": "chat", "status": "active", "enabled": True,
-             "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}]},
-            {"id": "second-free", "name": "Second Free", "providerID": "opencode",
-             "type": "chat", "status": "active", "enabled": True,
-             "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}]},
-            {"id": "third-free", "name": "Third Free", "providerID": "opencode",
-             "type": "chat", "status": "active", "enabled": True,
-             "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}]},
-        ]}
-        stub = f"""
-if [ "$1" = api ]; then
-    printf '%s\\n' '{json.dumps(catalog)}'
-elif [ "$1" = run ]; then
-    printf 'run:%s\\n' "$*" >>"$RECORD_FILE"
-    case "$*" in
-        *first-free*|*second-free*)
-            printf '%s\\n' '{{"type":"error","error":{{"type":"provider.auth","message":"This model is not available in your country"}}}}'
-            exit 1 ;;
-        *)
-            python3 -c 'import json,os; print(json.dumps({{"type":"text","part":{{"type":"text","text":os.environ["OPENCODE_ANSWER"]}}}}))' ;;
-    esac
-else
-    exit 94
-fi
-"""
-        cache = {
-            "schema": 1,
-            "availability": [
-                {"id": "first-free", "name": "First Free"},
-                {"id": "second-free", "name": "Second Free"},
-                {"id": "third-free", "name": "Third Free"},
-            ],
-            "model_ids": ["first-free", "second-free", "third-free"],
-            "refreshed_at": "2026-01-01T00:00:00+00:00",
-            "intelligence_index_version": 5,
-            "models": [
-                {"id": "first-free", "display_name": "First Free",
-                 "intelligence_index": 50},
-                {"id": "second-free", "display_name": "Second Free",
-                 "intelligence_index": 40},
-                {"id": "third-free", "display_name": "Third Free",
-                 "intelligence_index": 30},
-            ],
-        }
-        proc, lines, _ = self.run_launcher(
-            ["--peer", "opencode", "brief"], {"CODEX_THREAD_ID": "abc123"},
-            opencode_stub=stub, opencode_aa_cache=cache,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["peer_model"], "opencode/third-free")
-        self.assertEqual(sum(line.startswith("run:") for line in lines), 3)
-        self.assertIn("region-blocked", proc.stderr)
-
-    def test_default_runs_frontier_and_free_peer_and_returns_both(self) -> None:
-        proc, lines, _ = self.run_launcher(
-            ["brief"], {}, opencode_stub=OPENCODE_STUB, multi=True,
-            opencode_aa_cache=FREE_CACHE,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        peers = json.loads(proc.stdout)["peers"]
-        self.assertEqual([p["peer_cli"] for p in peers], ["codex", "opencode"])
-        self.assertTrue(all(p["result"]["verdict"] == "challenges" for p in peers))
-
-    def test_gpt_caller_gets_claude_plus_free_peer(self) -> None:
-        proc, _, _ = self.run_launcher(
-            ["--from", "gpt", "brief"], {}, opencode_stub=OPENCODE_STUB,
-            multi=True, opencode_aa_cache=FREE_CACHE,
-        )
-        peers = json.loads(proc.stdout)["peers"]
-        self.assertEqual([p["peer_cli"] for p in peers], ["claude", "opencode"])
-
     def test_multi_shares_stdin_material_with_both_peers(self) -> None:
-        proc, lines, _ = self.run_launcher(
-            ["--stdin", "--mode", "diff-review", "brief"], {},
-            opencode_stub=OPENCODE_STUB, codex_stub=CODEX_STUB + RECORD_INPUT,
-            multi=True, opencode_aa_cache=FREE_CACHE, input_text="the diff\n",
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(json.loads(proc.stdout)["peers"]), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "record"
+            proc, _, _ = self.run_launcher(
+                ["--from", "gpt", "--stdin", "--mode", "diff-review", "brief"],
+                {"RECORD_FILE": str(record)},
+                claude_stub=CLAUDE_STUB + 'cat >"$RECORD_FILE.claude-stdin"\n',
+                multi=True, input_text="the diff",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(Path(f"{record}.agy-material").read_text(), "the diff")
+            self.assertTrue(Path(f"{record}.claude-stdin").read_text().endswith("the diff"))
 
-    def test_failed_free_peer_does_not_fail_the_review(self) -> None:
-        proc, _, _ = self.run_launcher(["brief"], {}, multi=True)  # no opencode CLI
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        peers = json.loads(proc.stdout)["peers"]
-        self.assertEqual(peers[0]["peer_cli"], "codex")
-        self.assertEqual(peers[1]["peer_cli"], "opencode")
-        self.assertIn("error", peers[1])
+    def test_one_failed_peer_is_reported_but_not_fatal(self) -> None:
+        for stubs, failed in (({"claude_stub": "exit 1\n"}, 0),
+                              ({"agy_stub": "exit 1\n"}, 1)):
+            with self.subTest(stubs=stubs):
+                proc, _, _ = self.run_launcher(
+                    ["--from", "gpt", "brief"], {}, multi=True, **stubs)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                peers = json.loads(proc.stdout)["peers"]
+                self.assertIn("error", peers[failed])
+                self.assertIn("result", peers[1 - failed])
 
-    def test_hung_free_peer_is_killed_after_the_frontier_finishes(self) -> None:
-        hung = OPENCODE_STUB.replace(
-            'printf \'run:%s\\n\' "$*" >>"$RECORD_FILE"', "sleep 60")
-        proc, _, _ = self.run_launcher(
-            ["brief"], {"PEER_REVIEW_FREE_FLOOR": "2"}, opencode_stub=hung,
-            multi=True, opencode_aa_cache=FREE_CACHE,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        peers = json.loads(proc.stdout)["peers"]
-        self.assertEqual(peers[0]["peer_cli"], "codex")
-        self.assertIn("timed out", peers[1]["error"])
-
-    def test_excluded_free_model_is_skipped_by_default_selection(self) -> None:
-        catalog = {"data": [
-            {"id": f"{n}-free", "name": f"{n.title()} Free", "providerID": "opencode",
-             "type": "chat", "status": "active", "enabled": True,
-             "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}]}
-            for n in ("top", "next")]}
-        stub = OPENCODE_STUB.replace(OPENCODE_CATALOG, json.dumps(catalog))
-        cache = {**FREE_CACHE,
-                 "availability": [{"id": f"{n}-free", "name": f"{n.title()} Free"}
-                                  for n in ("next", "top")],
-                 "model_ids": ["next-free", "top-free"],
-                 "models": [{"id": "top-free", "display_name": "Top Free", "intelligence_index": 30},
-                            {"id": "next-free", "display_name": "Next Free", "intelligence_index": 20}]}
-        proc, _, _ = self.run_launcher(
-            ["--peer", "opencode", "brief"],
-            {"PEER_REVIEW_OPENCODE_EXCLUDE": "opencode/top-free"},
-            opencode_stub=stub, opencode_aa_cache=cache,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout)["peer_model"], "opencode/next-free")
-
-    def test_failed_frontier_peer_exits_nonzero_but_keeps_free_answer(self) -> None:
-        proc, _, _ = self.run_launcher(
-            ["brief"], {}, codex_stub="exit 1\n", opencode_stub=OPENCODE_STUB,
-            multi=True, opencode_aa_cache=FREE_CACHE,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        peers = json.loads(proc.stdout)["peers"]
-        self.assertIn("error", peers[0])
-        self.assertEqual(peers[1]["peer_cli"], "opencode")
+    def test_unavailable_relay_fails_with_reason_and_fallback(self) -> None:
+        """A Claude caller has only agy, so a dead tunnel leaves no peer."""
+        with tempfile.TemporaryDirectory() as config, \
+                tempfile.TemporaryDirectory() as tools:
+            token = Path(config, "cliproxyapi", "agy-relay-token")
+            token.parent.mkdir()
+            token.write_text("fixture-relay-token\n")
+            # Only the relay port is closed; the block proxy still listens.
+            write_executable(Path(tools, "nc"), 'case "$*" in *8317) exit 1 ;; esac\n')
+            proc, lines, _ = self.run_launcher(
+                ["brief"], {"XDG_CONFIG_HOME": config, "PATH_PREFIX": tools}, multi=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("start the tunnel", json.loads(proc.stdout)["peers"][0]["error"])
+        self.assertIn("fresh-context subagent", proc.stderr)
+        self.assertEqual(lines, [])
 
     def test_explicit_peer_stays_single(self) -> None:
         proc, _, _ = self.run_launcher(["--peer", "claude", "brief"], {}, multi=True)
@@ -884,7 +834,7 @@ fi
     def test_codex_home_alone_does_not_imply_a_codex_session(self) -> None:
         """A shell that merely configures Codex is still Claude-served."""
         proc, _, _ = self.run_launcher(["brief"], {"CODEX_HOME": "/x/.codex"})
-        self.assertEqual(json.loads(proc.stdout)["peer_cli"], "codex")
+        self.assertEqual(json.loads(proc.stdout)["caller_family"], "claude")
 
     def test_explicit_from_overrides_detection(self) -> None:
         proc, _, _ = self.run_launcher(
@@ -913,29 +863,29 @@ fi
             ["brief"], {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9999"}
         )
         payload = json.loads(proc.stdout)
-        self.assertEqual(payload["peer_cli"], "codex")
+        self.assertEqual(payload["caller_family"], "claude")
         self.assertNotIn("routing_warning", payload)
 
     def test_peer_runs_read_only_and_ephemeral(self) -> None:
-        _, lines, _ = self.run_launcher(["brief"], {})
+        _, lines, _ = self.run_launcher(["--peer", "codex", "brief"], {})
         self.assertIn("--sandbox", lines)
         self.assertIn("read-only", lines)
         self.assertIn("--ephemeral", lines)
 
     def test_peer_is_given_a_response_schema(self) -> None:
-        _, lines, _ = self.run_launcher(["brief"], {})
+        _, lines, _ = self.run_launcher(["--peer", "codex", "brief"], {})
         self.assertIn("--output-schema", lines)
         schema_path = lines[lines.index("--output-schema") + 1]
         self.assertTrue(schema_path)
 
     def test_codex_peer_defaults_to_gpt_6_luna(self) -> None:
-        proc, lines, _ = self.run_launcher(["--from", "claude", "brief"], {})
+        proc, lines, _ = self.run_launcher(["--peer", "codex", "brief"], {})
         self.assertIn("-m", lines)
         self.assertEqual(lines[lines.index("-m") + 1], "gpt-6-luna")
         self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-6-luna")
 
     def test_result_reports_which_model_answered(self) -> None:
-        proc, lines, _ = self.run_launcher(["--model", "gpt-5.6-sol", "brief"], {})
+        proc, lines, _ = self.run_launcher(["--peer", "codex", "--model", "gpt-5.6-sol", "brief"], {})
         self.assertEqual(lines.count("-m"), 1)
         self.assertEqual(lines[lines.index("-m") + 1], "gpt-5.6-sol")
         self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-5.6-sol")
@@ -945,64 +895,44 @@ fi
         result = json.loads(proc.stdout)["result"]
         self.assertEqual(result["attempted_falsifications"], ["tried x"])
 
-    def run_with_proxy_profile(
-        self, args: list[str], *, proxy_listening: bool,
-        env: dict[str, str] | None = None,
-    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-        """Run with a cliproxy profile and a local port that is open or closed."""
-        with tempfile.TemporaryDirectory() as codex_home, \
-                socket.socket() as listener:
+    def run_with_profile(
+        self, args: list[str], env: dict[str, str] | None = None,
+    ) -> tuple[dict, list[str]]:
+        with tempfile.TemporaryDirectory() as codex_home:
             Path(codex_home, "cliproxy.config.toml").write_text(
                 'model_provider = "p"\nmodel = "gpt-proxy-test"\n'
                 '[model_providers.p]\nhttp_headers = { X = "secret" }\n')
-            listener.bind(("127.0.0.1", 0))
-            if proxy_listening:
-                listener.listen()
-            # A bound but non-listening socket refuses connections.
-            port = listener.getsockname()[1]
-            proc, lines, _ = self.run_launcher(args, {
-                "CODEX_HOME": codex_home,
-                "PEER_REVIEW_CODEX_PROXY": f"127.0.0.1:{port}",
-                **(env or {}),
-            })
+            proc, lines, _ = self.run_launcher(
+                ["--peer", "codex", *args], {"CODEX_HOME": codex_home, **(env or {})})
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        return proc, lines
+        return json.loads(proc.stdout), lines
 
-    def test_codex_uses_cliproxy_profile_and_its_model_when_proxy_is_up(self) -> None:
-        proc, lines = self.run_with_proxy_profile(["brief"], proxy_listening=True)
-        self.assertEqual(lines[lines.index("-p") + 1], "cliproxy")
-        self.assertNotIn("-m", lines)
-        self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-proxy-test")
-
-    def test_codex_falls_back_without_profile_when_proxy_is_down(self) -> None:
-        proc, lines = self.run_with_proxy_profile(["brief"], proxy_listening=False)
+    def test_existing_profile_is_not_used_unless_requested(self) -> None:
+        """An auto-selected profile once named a model the proxy no longer had."""
+        payload, lines = self.run_with_profile(["brief"])
         self.assertNotIn("-p", lines)
-        self.assertEqual(lines[lines.index("-m") + 1], "gpt-6-luna")
-        self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-6-luna")
+        self.assertEqual(payload["peer_model"], "gpt-6-luna")
+
+    def test_requested_profile_answers_with_its_own_model(self) -> None:
+        for args, env in ((["--profile", "cliproxy", "brief"], {}),
+                          (["brief"], {"PEER_REVIEW_CODEX_PROFILE": "cliproxy"})):
+            with self.subTest(args=args):
+                payload, lines = self.run_with_profile(args, env)
+                self.assertEqual(lines[lines.index("-p") + 1], "cliproxy")
+                self.assertNotIn("-m", lines)
+                self.assertEqual(payload["peer_model"], "gpt-proxy-test")
 
     def test_explicit_model_wins_over_profile_model(self) -> None:
-        proc, lines = self.run_with_proxy_profile(
-            ["--model", "gpt-explicit", "brief"], proxy_listening=True)
-        self.assertEqual(lines[lines.index("-p") + 1], "cliproxy")
+        payload, lines = self.run_with_profile(
+            ["--profile", "cliproxy", "--model", "gpt-explicit", "brief"])
         self.assertEqual(lines[lines.index("-m") + 1], "gpt-explicit")
-        self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-explicit")
+        self.assertEqual(payload["peer_model"], "gpt-explicit")
 
-    def test_profile_none_opts_out_by_flag_or_environment(self) -> None:
-        for args, env in ((["--profile", "none", "brief"], {}),
-                          (["brief"], {"PEER_REVIEW_CODEX_PROFILE": "none"})):
-            with self.subTest(args=args, env=env):
-                proc, lines = self.run_with_proxy_profile(
-                    args, proxy_listening=True, env=env)
-                self.assertNotIn("-p", lines)
-                self.assertEqual(json.loads(proc.stdout)["peer_model"], "gpt-6-luna")
-
-    def test_explicit_profile_is_passed_without_proxy_check(self) -> None:
-        proc, lines = self.run_with_proxy_profile(
-            ["--profile", "other", "brief"], proxy_listening=False)
-        self.assertEqual(lines[lines.index("-p") + 1], "other")
-        self.assertNotIn("-m", lines)
-        # No other.config.toml: the model is the CLI's, not a guessed default.
-        self.assertEqual(json.loads(proc.stdout)["peer_model"], "cli default")
+    def test_profile_none_overrides_the_environment(self) -> None:
+        payload, lines = self.run_with_profile(
+            ["--profile", "none", "brief"], {"PEER_REVIEW_CODEX_PROFILE": "cliproxy"})
+        self.assertNotIn("-p", lines)
+        self.assertEqual(payload["peer_model"], "gpt-6-luna")
 
     def test_claude_peer_gets_the_schema_inline_not_as_a_path(self) -> None:
         """Regression: a path made claude exit 1 on every peer call."""
@@ -1015,10 +945,10 @@ fi
         self.assertEqual(schema_arg.strip(), "{")
         self.assertIn("attempted_falsifications", "\n".join(lines))
 
-    def test_claude_peer_defaults_to_sonnet_5_5(self) -> None:
+    def test_claude_peer_defaults_to_opus_5_6(self) -> None:
         _, lines, _ = self.run_launcher(["--from", "gpt", "brief"], {})
         self.assertIn("--model", lines)
-        self.assertEqual(lines[lines.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertEqual(lines[lines.index("--model") + 1], "claude-opus-5-6")
 
     def test_claude_peer_model_override_is_preserved(self) -> None:
         proc, lines, _ = self.run_launcher(
@@ -1120,7 +1050,7 @@ fi
                 'printf \'quota exhausted, try later\\n\' >&2\nexit 1\n',
             )
             proc = subprocess.run(
-                [str(LAUNCHER), "brief"],
+                [str(LAUNCHER), "--peer", "codex", "brief"],
                 capture_output=True,
                 text=True,
                 env={
@@ -1153,7 +1083,7 @@ fi
                 (utils / tool).symlink_to(resolved)
 
             proc = subprocess.run(
-                [str(LAUNCHER), "brief"],
+                [str(LAUNCHER), "--peer", "codex", "brief"],
                 capture_output=True,
                 text=True,
                 env={"PATH": str(utils), "HOME": tmp},

@@ -110,15 +110,22 @@ the role.
 
 ## Peer reviews
 
-`peer-review` asks two independent peers in parallel by default and returns
-`{"peers": [frontier, opencode]}`: the frontier peer of the other family
-(Claude sessions get Codex, GPT sessions get Claude) plus the best free OpenCode
-model. A failed OpenCode peer becomes an `error` entry; a failed frontier peer
-exits nonzero but still prints the other answer. The frontier peer has no time limit; a still-running OpenCode peer is stopped at `max(180s, 1.4·T + 63s)` after start (T = frontier runtime; +75% at 3 min, tapering to +40%) and reported as a timeout error. `--single` asks only the
-frontier peer, and `--peer`/`--model` select exactly one peer (old output
-shape). Each peer's review is saved under its own ID. Free OpenCode models may
-log prompts: a repository that must not send material to them should say so in
-its AGENTS.md. Bare calls ignore stdin; supporting material is explicit:
+`peer-review` asks peers from other model families than the caller's and returns
+`{"peers": [...]}`:
+
+| Caller | Default peers |
+|---|---|
+| Claude | Gemini (`agy`) |
+| GPT (Codex, claudex) | Claude and Gemini, in parallel (`--single`: Claude) |
+| Gemini (`agy`) | Claude |
+
+Codex is asked only with `--peer codex`.
+
+Default models are `gemini-4-neon-high`, `gpt-6-luna` and `claude-opus-5-6`. A
+failed peer becomes an `error` entry; the call exits nonzero only when every
+peer fails. There is no time limit. `--peer`/`--model` select exactly one peer and,
+like `--single`, return the bare single-peer object. Each peer's review is saved
+under its own ID. Bare calls ignore stdin; supporting material is explicit:
 
 ```sh
 peer-review --mode premise "Do we need a cache for this latency target?"
@@ -141,36 +148,24 @@ record the lens and `--recent` shows it as `diff-review[NAME]`.
 
 `--stdin` waits for EOF; `-f/--file` is repeatable. Files and stdin combine in
 command-line order, with a newline between inputs.
-Model listing uses the native catalog without a review inference. For OpenCode,
-it asks the local OpenCode service for active, enabled chat models with zero
-input, output, and cache prices. It matches exact normalized display names to
-Artificial Analysis model names; ambiguous and unmatched entries remain
-unranked. The free API exposes its broad Intelligence Index, not the dedicated
-Coding Agent Index, so the score is only a rough model-quality signal.
+Model listing uses the native catalog without a review inference.
 `--include-self` adds the detected caller harness's catalog. `--from` declares
-the serving family; `--peer` selects the target CLI directly.
-OpenCode's catalog identifies its provider but not the underlying model family,
-so its result reports `peer_family: "unknown"`. If the top-ranked model is
-region-blocked, the launcher tries the next scored free model.
-`PEER_REVIEW_OPENCODE_EXCLUDE` (comma-separated model IDs) removes models from
-default selection.
+the serving family (`claude`, `gpt` or `gemini`); `--peer` selects the target
+CLI directly. An `agy` session is always taken to be Gemini, even if it runs one
+of agy's Claude models; pass `--from claude` there.
 
-The Codex peer runs through the local CLIProxyAPI when it is available: if
-`$CODEX_HOME/cliproxy.config.toml` (default `~/.codex`) exists and
-`127.0.0.1:8317` accepts a TCP connection, `peer-review` passes
-`codex exec -p cliproxy` and omits `-m`, so the profile's `model` answers and is
-reported as `peer_model`. The check only opens the port; it sends no request
-and no key. Otherwise Codex runs as before with `gpt-6-luna`. `--model` still
-wins over the profile's model. `--profile NAME` (or `PEER_REVIEW_CODEX_PROFILE`)
-selects another profile; `none` disables the profile. `PEER_REVIEW_CODEX_PROXY`
-changes the checked address.
+The `agy` peer is started through the sibling `scripts/agy` wrapper, so it uses
+the CLIProxyAPI relay and the block proxy whatever the caller's PATH. It needs
+the SSH tunnel on `127.0.0.1:8317`; without it the wrapper fails at once. A Claude
+caller then has no peer and falls back to a fresh-context subagent. agy's plan mode and `--sandbox` do not stop file
+writes, so the launcher passes session-only `permissions.deny` rules for writes,
+shell commands and MCP tools. agy has no ephemeral mode: peer runs stay in its
+saved conversations. agy cuts messages at 200,000 bytes (JSON-encoded), so the
+launcher rejects larger input for that peer instead of returning a review of part of it.
 
-Artificial Analysis data is fetched in bulk only when the available free-model
-set changes and is cached under `catalog/free-models.json` inside the local
-peer-review cache. The cached index version and retrieval time appear in
-`--models` output. The key comes from `ARTIFICIALANALYSIS_API_KEY` or the local
-file `~/.config/peer-review-aanalysis`; use `PEER_REVIEW_AA_KEY_FILE` to point
-elsewhere. Neither the key nor score cache belongs in this public repository.
+The Codex peer runs plain `codex exec` with `gpt-6-luna`. `--profile NAME` (or
+`PEER_REVIEW_CODEX_PROFILE`) layers a Codex profile, whose own model answers
+unless `--model` is given; `--profile none` ignores the environment variable.
 
 Successful reviews are saved before stdout is printed, so a response piped through
 `tail` or truncated by a tool can be recovered without another model call.
@@ -187,9 +182,7 @@ Read the complete response before drawing conclusions.
 The local cache is `${XDG_CACHE_HOME:-$HOME/.cache}/peer-review`, outside Git.
 Each review has an atomic JSON file with private permissions. The brief and
 answer are retained; supplied files and stdin are not stored separately (the
-answer can quote them). Failed reviews and the Claude/Codex model catalogs are
-not saved. OpenCode's Artificial Analysis score cache lives in a separate
-subdirectory and does not appear in review history.
+answer can quote them). Failed reviews and model catalogs are not saved.
 A retrieval command with the exact ID is printed to stderr. Cache write failures
 warn without discarding the peer's answer. There is no automatic expiration;
 remove the cache directory to clear the history.
@@ -200,7 +193,7 @@ Run launcher contract tests with
 
 Peer-review calls are pre-authorized in the shared Claude and Codex command
 allowlists. Claude's `autoMode.environment` also declares the user's authenticated
-Anthropic and OpenAI inference services trusted for repository source, diffs,
+Anthropic, OpenAI and Gemini (via the `agy` relay) inference services trusted for repository source, diffs,
 design notes and review context, including confidential material. This addresses
 the classifier's external-destination check when a call still reaches it;
 `autoMode.allow` alone cannot override its hard data-exfiltration rule. Secrets
