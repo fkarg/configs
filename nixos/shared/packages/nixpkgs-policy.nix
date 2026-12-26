@@ -12,6 +12,38 @@
         buildInputs = (old.buildInputs or [ ]) ++ [ final.zstd ];
       });
 
+      # hid-parser (needed by solaar) caps flit_core below 4, but nixpkgs ships 4.
+      # Same patch as https://github.com/NixOS/nixpkgs/pull/607160; drop once
+      # that reaches the channel.
+      pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
+        (_: pyprev: {
+          hid-parser = pyprev.hid-parser.overridePythonAttrs {
+            postPatch = ''
+              substituteInPlace pyproject.toml \
+                --replace-fail "'flit_core >=3.2,<4'" "'flit_core'"
+            '';
+          };
+        })
+      ];
+
+      # The Python project is named proton-vpn-gtk-app, so the metadata check
+      # fails on pname. Same fix as https://github.com/NixOS/nixpkgs/pull/607213;
+      # drop once that reaches the channel.
+      proton-vpn = prev.proton-vpn.overrideAttrs {
+        dontCheckPythonMetadata = true;
+      };
+
+      # Newer cargo moved the build-script output dir, so the pre-seeded nvtop
+      # sources aren't found and the build tries to download them. Fixed by
+      # https://github.com/NixOS/nixpkgs/pull/607267 (merged 2026-12-25); drop
+      # once that reaches the channel.
+      mission-center = prev.mission-center.overrideAttrs (old: {
+        postPatch = builtins.replaceStrings
+          [ "debug/build/native/" ]
+          [ "debug/build/magpie-platform-linux/native/" ]
+          old.postPatch;
+      });
+
       # Removing rpaths leaves empty space-separated elements, which Qt6's
       # binary wrapper rejects. Normalize the remaining linker flags.
       lazarus-qt6 = prev.lazarus-qt6.overrideAttrs (old: {
