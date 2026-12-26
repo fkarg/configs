@@ -34,6 +34,11 @@
   # SSH
   services.openssh.enable = true;
   services.openssh.startWhenNeeded = true;
+  # keys only: a password prompt on port 22 is brute-forceable from any LAN
+  services.openssh.settings = {
+    PasswordAuthentication = false;
+    KbdInteractiveAuthentication = false;
+  };
 
   programs.ssh = {
     startAgent = true;

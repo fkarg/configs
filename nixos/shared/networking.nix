@@ -24,6 +24,8 @@
       # Opportunistic, not strict: captive portals often block port 853
       # before login.
       DNSOverTLS = "opportunistic";
+      # LLMNR answers single-label lookups from anyone on the LAN (spoofable)
+      LLMNR = "false";
     };
   };
 
