@@ -815,7 +815,7 @@ printf 'auth=%s\\n' "$auth" >>"$RECORD_FILE"
             proc, lines, _ = self.run_launcher(
                 ["brief"], {"XDG_CONFIG_HOME": config, "PATH_PREFIX": tools}, multi=True)
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("start the tunnel", json.loads(proc.stdout)["peers"][0]["error"])
+        self.assertIn("start the relay tunnel", json.loads(proc.stdout)["peers"][0]["error"])
         self.assertIn("fresh-context subagent", proc.stderr)
         self.assertEqual(lines, [])
 

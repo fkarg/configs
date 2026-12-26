@@ -1,8 +1,9 @@
 #!/bin/sh
-# Run the Antigravity CLI (agy) against the CLIProxyAPI relay on sirati.
+# Run the Antigravity CLI (agy) against a remote CLIProxyAPI relay.
 #
-# The relay is reached through an SSH forward on 127.0.0.1:8317, e.g.
-#   ssh -N -L 127.0.0.1:8317:127.0.0.1:8317 sirati
+# The relay is reached through an SSH forward on 127.0.0.1:8317. The command that
+# starts it names a private host, so keep it out of this (public) repo, in
+#   ~/.config/cliproxyapi/agy-relay-tunnel
 # The relay token is placed by hand per host, never via this (public) repo:
 #   (umask 077; cat > ~/.config/cliproxyapi/agy-relay-token)
 # Without that file, this wrapper runs the real agy unchanged.
@@ -50,7 +51,7 @@ esac
 nc -z -w 2 127.0.0.1 "$block_proxy_port" 2>/dev/null ||
     fail "agy-blockproxy is not listening on 127.0.0.1:$block_proxy_port; run the coding_agents Ansible role"
 nc -z -w 2 127.0.0.1 "$relay_port" 2>/dev/null ||
-    fail "nothing listens on 127.0.0.1:$relay_port; start the tunnel: ssh -N -L 127.0.0.1:$relay_port:127.0.0.1:$relay_port sirati"
+    fail "nothing listens on 127.0.0.1:$relay_port; start the relay tunnel (command in ${token_file%/*}/agy-relay-tunnel)"
 
 # agy reads this placeholder login and sends access_token to the relay.
 mkdir -p "${login_file%/*}"
