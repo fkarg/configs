@@ -156,7 +156,9 @@ of agy's Claude models; pass `--from claude` there.
 
 The `agy` peer is started through the sibling `scripts/agy` wrapper, so it uses
 the CLIProxyAPI relay and the block proxy whatever the caller's PATH. It needs
-the SSH tunnel on `127.0.0.1:8317`; without it the wrapper fails at once. A Claude
+the SSH tunnel on `127.0.0.1:8317`; without it the wrapper fails at once. On macOS the
+`de.fkarg.agy-tunnel` LaunchAgent keeps the tunnel up (log: `~/Library/Logs/agy-tunnel.log`);
+it needs an `agy-relay` host alias in `~/.ssh/config`. A Claude
 caller then has no peer and falls back to a fresh-context subagent. agy's plan mode and `--sandbox` do not stop file
 writes, so the launcher passes session-only `permissions.deny` rules for writes,
 shell commands and MCP tools. agy has no ephemeral mode: peer runs stay in its

@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+"""SSH ProxyCommand: relay stdio to HOST PORT with outgoing TCP segments capped at MSS bytes.
+
+Tailscale's 1280-byte packets grow to about 1360 once wrapped. Where the IPv6
+link MTU is only 1280 they are silently dropped, and SSH stalls in key exchange.
+"""
+import os
+import socket
+import sys
+import threading
+
+host, port, mss = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+sock = socket.create_connection((host, port), timeout=10)
+sock.settimeout(None)
+# macOS rejects values above its 512-byte default until the socket is connected.
+sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, mss)
+
+
+def send():
+    try:
+        while data := os.read(0, 65536):
+            sock.sendall(data)
+    finally:
+        os._exit(0)
+
+
+threading.Thread(target=send, daemon=True).start()
+while data := sock.recv(65536):
+    while data:
+        data = data[os.write(1, data):]

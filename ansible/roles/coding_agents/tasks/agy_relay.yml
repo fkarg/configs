@@ -46,6 +46,24 @@
     - not ansible_check_mode
   changed_when: true
 
+# The relay host stays out of this repo: `agy-relay` is an alias in the
+# machine-local ~/.ssh/config.
+- name: Install the agy-tunnel LaunchAgent
+  template:
+    src: agy-tunnel.plist.j2
+    dest: ~/Library/LaunchAgents/de.fkarg.agy-tunnel.plist
+    mode: "0644"
+  register: ca_agy_tunnel_plist
+
+- name: Reload the agy-tunnel LaunchAgent
+  shell: |
+    launchctl bootout gui/$(id -u)/de.fkarg.agy-tunnel 2>/dev/null || true
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.fkarg.agy-tunnel.plist
+  when:
+    - ca_agy_tunnel_plist is changed
+    - not ansible_check_mode
+  changed_when: true
+
 # Its own PATH directory, prepended by the fish config: /opt/homebrew/bin
 # (where the cask links the real agy) sits ahead of ~/.local/bin there.
 - name: Create the agy wrapper directory
