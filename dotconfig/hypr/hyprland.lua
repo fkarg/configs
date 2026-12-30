@@ -407,7 +407,8 @@ end
 
 -- Launchers and basic window control.
 hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(terminal))
-hl.bind(mainMod .. " + Q", close_app)
+-- SUPER+Q stays unbound: the Framework display-switch key (F9) sends SUPER plus
+-- the QWERTY-P position, which is Q in Neo.
 hl.bind(mainMod .. " + C", hl.dsp.window.close())
 hl.bind(mainMod .. " + X", close_app)
 hl.bind(mainMod .. " + A", hl.dsp.exec_cmd("loginctl lock-session"))
