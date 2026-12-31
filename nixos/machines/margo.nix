@@ -87,9 +87,14 @@ in rec
   ];
   programs.ssh.extraConfig = ''
     Host jolly
+      HostName 192.168.178.75
+      # match the host key nix pins under the name "jolly", not the IP
+      HostKeyAlias jolly
       ConnectTimeout 3
   '';
-  networking.networkmanager.wifi.scanRandMacAddress = false;
+  networking.networkmanager.wifi.scanRandMacAddress = true;
+  # per-SSID MAC: stable on one network, unlinkable across networks
+  networking.networkmanager.wifi.macAddress = "stable";
 
   services.displayManager = {
     gdm.enable = true;
@@ -203,6 +208,8 @@ in rec
   # virtualisation.lxd.enable = true;
   virtualisation.docker.enable = true;
   virtualisation.docker.daemon.settings = {
+    # `-p 8000:8000` binds localhost; published ports bypass the NixOS firewall
+    ip = "127.0.0.1";
     default-address-pools = [
       {
         base = "112.30.0.0/16"; # mhm, might be too large.
