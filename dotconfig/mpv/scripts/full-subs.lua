@@ -1,14 +1,12 @@
--- mpv often picks a "forced" German track (foreign-language lines only) even
--- when a full one exists. Switch to the full track unless the audio is German,
--- where forced subtitles are what you want. Many files mark forced tracks only
--- in the title, which mpv's subs-fallback-forced option does not look at.
-local function is_german(track)
-    local lang = track.lang or ""
-    return lang == "ger" or lang == "deu" or lang:find("^de%f[%A]") ~= nil
-end
-
-local function is_forced(track)
-    return track.forced or (track.title or ""):lower():find("forced", 1, true) ~= nil
+-- mpv picks the first subtitle track in the preferred language, which is often
+-- a "forced" one (foreign-language lines only) or a low-resolution DVD one.
+-- Switch to a better track in the same language if the file has one. Many files
+-- mark forced tracks only in the title, which mpv's subs-fallback-forced option
+-- does not look at.
+local function badness(track)
+    if track.forced or (track.title or ""):lower():find("forced", 1, true) then return 2 end
+    if track.codec == "dvd_subtitle" then return 1 end
+    return 0
 end
 
 mp.register_event("file-loaded", function()
@@ -16,18 +14,13 @@ mp.register_event("file-loaded", function()
     if mp.get_property("options/sid") ~= "auto" then return end
 
     local sub = mp.get_property_native("current-tracks/sub")
-    local audio = mp.get_property_native("current-tracks/audio")
-    if not (sub and is_german(sub) and is_forced(sub)) then return end
-    if audio and is_german(audio) then return end
+    if not sub then return end
 
-    local full
+    local best = sub
     for _, track in ipairs(mp.get_property_native("track-list")) do
-        if track.type == "sub" and is_german(track) and not is_forced(track) then
-            -- DVD subtitles are low resolution, so only use them as a last resort.
-            if not full or (full.codec == "dvd_subtitle" and track.codec ~= "dvd_subtitle") then
-                full = track
-            end
+        if track.type == "sub" and track.lang == sub.lang and badness(track) < badness(best) then
+            best = track
         end
     end
-    if full then mp.set_property_number("sid", full.id) end
+    if best.id ~= sub.id then mp.set_property_number("sid", best.id) end
 end)
