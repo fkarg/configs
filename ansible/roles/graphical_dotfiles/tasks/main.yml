@@ -17,6 +17,18 @@
   tags: [kitty]
 
 # ============================================
+# MPV (Linux only)
+# ============================================
+- include_role:
+    name: terminal_dotfiles
+    tasks_from: link_dotdir
+    apply:
+      tags: [mpv]
+  vars: { link_src: mpv, link_dest: ~/.config/mpv }
+  when: ansible_facts['system'] == 'Linux'
+  tags: [mpv]
+
+# ============================================
 # KARABINER (Darwin only) — drops a complex-modification asset for the KVM
 # switch (Ctrl+Shift+F12 = switch input; Ctrl+Shift+F11 = switch then sleep this
 # host). After the file lands you still have to open Karabiner-Elements →

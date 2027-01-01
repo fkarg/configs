@@ -1,6 +1,19 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 {
+  # without this, vlc claims video files
+  xdg.mime.defaultApplications = lib.genAttrs [
+    "video/x-matroska"
+    "video/mp4"
+    "video/webm"
+    "video/quicktime"
+    "video/mpeg"
+    "video/x-msvideo"
+    "video/vnd.avi"
+    "video/mp2t"
+    "video/ogg"
+  ] (_: "mpv.desktop");
+
   environment.systemPackages = with pkgs; [
     # media and document tools
     vlc
