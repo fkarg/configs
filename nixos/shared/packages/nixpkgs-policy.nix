@@ -44,6 +44,17 @@
           old.postPatch;
       });
 
+      # Backport Codex's system-library declarations from nixpkgs:
+      # https://github.com/NixOS/nixpkgs/commit/16b463698a5b9f20881b6c5f1150ce37e2456db9
+      codex = prev.codex.overrideAttrs (old: {
+        buildInputs = (old.buildInputs or [ ]) ++ [
+          final.aws-lc
+          final.oniguruma
+          final.sqlite
+          final.zstd
+        ];
+      });
+
       # Removing rpaths leaves empty space-separated elements, which Qt6's
       # binary wrapper rejects. Normalize the remaining linker flags.
       lazarus-qt6 = prev.lazarus-qt6.overrideAttrs (old: {
