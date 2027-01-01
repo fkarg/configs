@@ -126,7 +126,7 @@
     btop
     lm_sensors
     mission-center
-    nvtopPackages.nvidia
+    nvtop
 
     # Hyprland ecosystem tools
     hypridle

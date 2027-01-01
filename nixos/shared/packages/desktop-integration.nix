@@ -3,7 +3,7 @@
 {
   environment.systemPackages = with pkgs; [
     # desktop helpers
-    redshift
+    gammastep
     feh
     screen-message
     baobab
