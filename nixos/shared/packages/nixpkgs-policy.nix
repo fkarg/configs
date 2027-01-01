@@ -35,6 +35,12 @@
             args // { patches = args.patches ++ [ ./patches/zotero-reader-esr153.patch ]; }
           else args
         );
+        # nixpkgs fetches Mozilla's certificate revocation list from archive.org,
+        # which answers 429. Use a copy of Mozilla's list until Zotero 11 lands:
+        # https://github.com/NixOS/nixpkgs/pull/609202
+        fetchurl = args:
+          if (args.name or "") == "firefox-onecrl" then ./patches/zotero-onecrl.json
+          else prev.fetchurl args;
       }).overrideAttrs (old: {
         patches = old.patches ++ [
           ./patches/zotero-esr153.patch
