@@ -4,6 +4,7 @@
   environment.systemPackages = with pkgs; [
     # media and document tools
     vlc
+    mpv  # tone-maps HDR video properly on SDR displays, unlike vlc
     klavaro
     pdftk
 
