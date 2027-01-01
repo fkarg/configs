@@ -65,22 +65,24 @@ if status --is-interactive; and command -q systemctl
   end
 end
 
-# Nix does not manage firmware, so point out pending updates here. Asks fwupd
-# directly (~40ms): its login message in /run/motd.d is missing after a boot, and
-# hides available updates while another one waits for a reboot. The timeout covers
-# a daemon that is still starting; the next shell then shows the notice.
+# Nix does not manage firmware, so point out pending updates here. An update
+# waiting for a reboot comes first; the rest can wait until that is done.
+# Asks fwupd directly (~40ms) because its login message in /run/motd.d is missing
+# after a boot. The timeout covers a daemon that is still starting; the next shell
+# then shows the notice.
 if status --is-interactive; and command -q fwupdmgr
-  set -l updates (timeout 1 fwupdmgr get-updates --json --no-unreported-check --no-metadata-check </dev/null 2>/dev/null | jq '.Devices | length')
-  if test "$updates" -gt 0 2>/dev/null
-    set_color --bold yellow
-    echo "⚠ Firmware updates available: $updates"
-    set_color normal
-    echo "  fwupdmgr get-updates"
-  end
   if grep -qs 'needs a reboot' /run/motd.d/85-fwupd
     set_color --bold yellow
     echo "⚠ A firmware update is waiting for a reboot."
     set_color normal
+  else
+    set -l updates (timeout 1 fwupdmgr get-updates --json --no-unreported-check --no-metadata-check </dev/null 2>/dev/null | jq '.Devices | length')
+    if test "$updates" -gt 0 2>/dev/null
+      set_color --bold yellow
+      echo "⚠ Firmware updates available: $updates"
+      set_color normal
+      echo "  fwupdmgr get-updates"
+    end
   end
 end
 
