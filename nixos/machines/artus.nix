@@ -134,9 +134,6 @@
     ];
   };
 
-  # firmware updates
-  services.fwupd.enable = true;
-
   # printer
   services.printing.enable = true;
   services.printing.drivers = with pkgs; [

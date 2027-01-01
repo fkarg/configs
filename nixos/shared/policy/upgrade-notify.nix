@@ -10,7 +10,7 @@
 #
 # Two channels, because neither alone is sufficient:
 #   * A desktop toast, for when the timer fires during a live session.
-#   * A login check (dotconfig/fish/conf.d/nixos_upgrade_status.fish), because
+#   * A login check (terminal_dotfiles' fishconfig.j2), because
 #     mako does not persist notifications and the timer is Persistent=true —
 #     a catch-up run right after boot can fire before the session is up.
 let

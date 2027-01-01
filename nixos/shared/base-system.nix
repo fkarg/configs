@@ -46,4 +46,9 @@
   };
 
   services.upower.enable = true;
+
+  # Firmware (BIOS etc.) is installed by hand with fwupdmgr: a flash cannot be
+  # rolled back like a generation. Its refresh timer only checks for updates; the
+  # fish config shows the result.
+  services.fwupd.enable = true;
 }
