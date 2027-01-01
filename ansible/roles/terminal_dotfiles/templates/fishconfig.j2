@@ -68,12 +68,13 @@ end
 # Nix does not manage firmware. fwupd-refresh.timer checks for updates and leaves
 # a login message here, which nothing else displays.
 if status --is-interactive; and test -r /run/motd.d/85-fwupd
-  set -l pending (string match -r '.*firmware upgrade available.*' </run/motd.d/85-fwupd)
-  if test -n "$pending"
+  # First line: updates available, or a reboot needed to apply them. Then a hint.
+  set -l fwupd_msg (string match -r '.+' </run/motd.d/85-fwupd)
+  if set -q fwupd_msg[1]
     set_color --bold yellow
-    echo "⚠ $pending"
+    echo "⚠ $fwupd_msg[1]"
     set_color normal
-    echo "  fwupdmgr get-upgrades"
+    printf '  %s\n' $fwupd_msg[2..]
   end
 end
 
