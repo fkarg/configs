@@ -29,6 +29,9 @@ if status --is-interactive
   echo "Succeed, with no wasted motion. What is your ONE Thing right now?"
 end
 
+# Short because it gets typed on the wrong layout after a Hyprland crash.
+abbr --add hf hypr-fix
+
 # Warn at login when the background system upgrade is failing.
 #
 # system.autoUpgrade runs with operation = "boot", so a broken build stages
